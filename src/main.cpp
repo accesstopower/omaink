@@ -144,6 +144,14 @@ int report(const Options &options, const QJsonObject &reply) {
         if (!pad.value("error").toString().isEmpty())
             print("omaink: " + pad.value("error").toString(), stderr);
         const auto trust = pad.value("trust").toObject();
+        // An OmaInk from before `pad trust` answers with the plain pad
+        // address, which would look like success.
+        if (options.arguments.value(0) == "trust" && trust.isEmpty()) {
+            print("omaink: the OmaInk that's running is an older version without `pad trust`. "
+                  "Quit it with `omaink quit` and start this one.",
+                  stderr);
+            return 1;
+        }
         if (trust.value("removed").toBool()) {
             print("OmaInk's own certificate is gone and the pad uses plain HTTP again, unless you set up\n"
                   "your own. On the tablet, remove the OmaInk profile under Settings → General →\n"
