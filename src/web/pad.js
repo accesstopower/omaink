@@ -273,8 +273,19 @@ const awaiting = new Map();   // finished strokes until the computer echoes them
 const lasers = [];            // own lasers fading out
 let eraserAt = null;
 let penSeen = false;
+let penDown = false;
+let penAt = 0;                // when the Pencil last touched or lifted
 const touches = new Map();
 let gesture = null;
+// A palm resting while you write lands and lifts as quick touches that look
+// like a two- or three-finger tap. Taps only count well clear of the Pencil
+// and with fingertip-sized contacts.
+const PEN_QUIET_MS = 500;
+const PALM_SIZE = 40;         // CSS pixels; fingertips are about 20-30
+
+function palmSized(event) {
+  return Math.max(event.width || 0, event.height || 0) > PALM_SIZE;
+}
 let inkDirty = true;
 let lastFrameUrl = null;
 // While a shape is being drawn the mirror holds still: the computer's copy
@@ -511,16 +522,22 @@ function finishStroke(cancelled) {
 }
 
 stage.addEventListener('pointerdown', event => {
-  if (event.pointerType === 'pen') penSeen = true;
+  if (event.pointerType === 'pen') {
+    penSeen = true;
+    penDown = true;
+    penAt = Date.now();
+    if (gesture) gesture.spoiled = true;
+  }
   if (event.pointerType === 'touch') {
     touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (touches.size >= 2) {
       // A second finger means a gesture, not a stroke.
       if (current && current.pointerId !== undefined && touches.has(current.pointerId)) finishStroke(true);
-      gesture = gesture || { fingers: 0, start: Date.now(), moved: false };
+      gesture = gesture || { fingers: 0, start: Date.now(), moved: false, spoiled: false };
       gesture.fingers = Math.max(gesture.fingers, touches.size);
-      return;
     }
+    if (gesture && (penDown || Date.now() - penAt < PEN_QUIET_MS || palmSized(event))) gesture.spoiled = true;
+    if (touches.size >= 2) return;
     // Once the Pencil has been used, fingers only make gestures, so a
     // resting palm never draws.
     if (penSeen) return;
@@ -535,15 +552,20 @@ stage.addEventListener('pointermove', event => {
   if (event.pointerType === 'touch' && touches.has(event.pointerId)) {
     const t = touches.get(event.pointerId);
     if (gesture && Math.hypot(event.clientX - t.x, event.clientY - t.y) > 24) gesture.moved = true;
+    if (gesture && palmSized(event)) gesture.spoiled = true;
   }
   if (current && event.pointerId === current.pointerId) extendStroke(event);
 });
 
 function pointerEnd(event) {
+  if (event.pointerType === 'pen') {
+    penDown = false;
+    penAt = Date.now();
+  }
   if (event.pointerType === 'touch') {
     touches.delete(event.pointerId);
     if (gesture && touches.size === 0) {
-      if (!gesture.moved && Date.now() - gesture.start < 400) {
+      if (!gesture.moved && !gesture.spoiled && Date.now() - gesture.start < 400) {
         send({ t: gesture.fingers >= 3 ? 'redo' : 'undo' });
         notice(gesture.fingers >= 3 ? 'Redo' : 'Undo');
       }
@@ -552,7 +574,8 @@ function pointerEnd(event) {
   }
   if (current && event.pointerId === current.pointerId) {
     if (event.type === 'pointerup') extendStroke(event);
-    finishStroke(event.type === 'pointercancel');
+    // iPadOS can cancel the Pencil when a palm lands; keep what was written.
+    finishStroke(event.type === 'pointercancel' && event.pointerType !== 'pen');
   }
 }
 stage.addEventListener('pointerup', pointerEnd);
