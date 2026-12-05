@@ -8,6 +8,8 @@
 #include <QProcess>
 #include <QSslConfiguration>
 #include <QSslServer>
+#include <QStringList>
+#include <memory>
 #include <QTimer>
 
 class QTcpSocket;
@@ -15,7 +17,8 @@ class QTcpSocket;
 // Serves the drawing pad to a tablet's browser and carries its strokes into
 // the ink model, and the computer's screen back to the tablet so you can see
 // what you're drawing on. Everything after the page itself needs the pairing
-// key from the pad's address and runs over TLS.
+// key from the pad's address. It runs over HTTPS when the owner has set up a
+// certificate, and over plain HTTP on the local network otherwise.
 class PadServer : public QObject {
     Q_OBJECT
 
@@ -27,18 +30,30 @@ public:
         QString host;
         QSslConfiguration configuration;
     };
+    // True when any of the TLS files is in the directory. A partly set up
+    // directory still counts, so a broken certificate never quietly falls
+    // back to plain HTTP.
+    static bool tlsConfigured(const QString &directory);
     static bool loadTls(const QString &directory, Tls &tls, QString &error);
+    // Plain HTTP and WebSockets, for tablets on the same network.
+    bool listen(quint16 port);
+    // HTTPS and secure WebSockets with the owner's certificate.
     bool listen(quint16 port, const Tls &tls);
-    QString pairingUrl() const { return isListening() ? url(m_host, port(), m_token) : QString(); }
+    bool isSecure() const { return m_secure; }
+    // The addresses a tablet can open, best first.
+    QStringList pairingUrls() const;
+    QString pairingUrl() const { return pairingUrls().value(0); }
     QString errorString() const { return m_error; }
-    bool isListening() const { return m_server.isListening(); }
-    quint16 port() const { return m_server.serverPort(); }
+    bool isListening() const { return m_server && m_server->isListening(); }
+    quint16 port() const { return m_server ? m_server->serverPort() : 0; }
 
     void setToken(const QString &token) { m_token = token; }
     // Reads the pairing key, making a new one the first time or on reset, so
     // a pad saved to a tablet's home screen keeps working across restarts.
     static QString loadToken(const QString &path, bool reset = false, QString *error = nullptr);
-    static QString url(const QString &address, quint16 port, const QString &token);
+    // This machine's IPv4 addresses, home and office networks first.
+    static QStringList addresses();
+    static QString url(const QString &address, quint16 port, const QString &token, bool secure = true);
     // The home or office network this machine is on, like 192.168.1.0/24.
     static QString localSubnet();
     // When ufw is on and nothing lets the port in, the command that does,
@@ -67,6 +82,7 @@ private:
         quint8 messageOpcode = 0;
     };
 
+    bool start(std::unique_ptr<QTcpServer> server, quint16 port);
     void onConnection();
     void onReadyRead(QTcpSocket *socket);
     void onDisconnected(QTcpSocket *socket);
@@ -86,7 +102,8 @@ private:
     bool anyMirror() const;
 
     InkModel *m_model;
-    QSslServer m_server;
+    std::unique_ptr<QTcpServer> m_server;
+    bool m_secure = false;
     QHash<QTcpSocket *, Client *> m_clients;
     QString m_error;
     QString m_host;

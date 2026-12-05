@@ -16,7 +16,7 @@ go straight through to the apps underneath.
 - **iPad or any tablet as the drawing pad.** Open the address OmaInk shows (or
   scan its QR code) in Safari. Your computer's screen appears on the tablet,
   and what you draw there shows up live on the computer. You don't need to
-  install a drawing app on the tablet.
+  install anything on the tablet.
 
 ## Install
 
@@ -67,23 +67,24 @@ you clear it.
 
 ### Drawing from an iPad
 
-1. Set up the TLS certificate described below, then put the iPad on the same
-   Wi-Fi as the computer.
+1. Put the iPad on the same Wi-Fi as the computer.
 2. Run `omaink pad` in a terminal and scan the QR code it prints with the
    iPad's camera, or open the address in Safari. While drawing, `?` shows
    the same QR code on screen.
 3. Tap **Share → Add to Home Screen** to give the pad its own icon.
 
-The address includes a private pairing key. `omaink pad reset` makes a new
-key if you've shared the old one. The key is stored in
-`~/.local/state/omaink/pad-key-tls`. After upgrading from an HTTP version,
-restart OmaInk and replace old bookmarks and Home Screen shortcuts with the
-new HTTPS address. The old HTTP key is no longer accepted.
+The address includes a private pairing key, so other people on the network
+can't see your screen or draw on it. `omaink pad reset` makes a new key if
+you've shared the old one.
 
-#### Set up TLS for tablet pairing
+By default the pad uses plain HTTP on your local network, which needs no
+setup. Anyone who can watch your network traffic could see the key and the
+screen mirror, so on a network you don't trust, turn on HTTPS.
 
-OmaInk keeps the tablet listener off until TLS is configured. In
-`~/.config/omaink/pad-tls/` (under `$XDG_CONFIG_HOME` if set), put:
+#### Optional: HTTPS
+
+If `~/.config/omaink/pad-tls/` (under `$XDG_CONFIG_HOME` if set) exists, the
+pad uses HTTPS and secure WebSockets instead. Put these files in it:
 
 | File | Contents |
 | --- | --- |
@@ -91,11 +92,21 @@ OmaInk keeps the tablet listener off until TLS is configured. In
 | `cert.pem` | PEM certificate chain, with the server certificate first, followed by any intermediates. |
 | `key.pem` | Matching unencrypted RSA or EC private key in PEM format. Keep this file readable only by your account. |
 
-Use a certificate issued by a CA the tablet trusts. For a private CA, install
-its root on the tablet from a trusted source and enable trust for TLS before
-opening the pairing link. If the browser shows a certificate warning, fix
-the certificate, hostname or trust settings before proceeding. Restart
-OmaInk after changing the TLS files.
+The tablet has to trust the certificate. Two ways to get one:
+
+- **Tailscale:** if the computer and the tablet are on the same tailnet with
+  HTTPS certificates turned on, `tailscale cert <machine>.<tailnet>.ts.net`
+  writes a certificate and key the iPad already trusts. Put that name in
+  `host`. The certificate lasts 90 days, so run it again before then.
+- **Your own CA:** install its root certificate on the iPad and turn on full
+  trust for it under **Settings → General → About → Certificate Trust
+  Settings**.
+
+If any of the three files is there but the set is incomplete or expired, the
+pad stays off instead of falling back to plain HTTP. Remove the folder to go
+back to HTTP. Restart OmaInk after changing these files. HTTPS uses its own
+pairing key, so after switching, open the new address and replace old Home
+Screen shortcuts.
 
 On the iPad the tools are on the left. A two-finger tap undoes and a
 three-finger tap redoes. After you've used the Pencil, fingers no longer draw,
@@ -133,8 +144,9 @@ tablet port, and `--no-pad` turns the tablet pad off.
 - Strokes are stored as fractions of the screen, with widths measured against
   a screen 1080 pixels high, so the same stroke lines up on the overlay and on
   a tablet of any size.
-- The tablet pad is a small web page that the app serves itself over HTTPS and
-  a secure WebSocket on port 7777. The screen mirror is `grim` capturing the
+- The tablet pad is a small web page that the app serves itself over HTTP and
+  a WebSocket on port 7777, or HTTPS and a secure WebSocket when a certificate
+  is set up. The screen mirror is `grim` capturing the
   overlay's screen about five times a second.
 - `src/inkrenderer.cpp` draws the ink on the computer and `src/web/pad.js`
   draws it on the tablet, using the same math. Change them together.

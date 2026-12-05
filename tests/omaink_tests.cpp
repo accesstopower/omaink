@@ -328,7 +328,65 @@ private slots:
         QVERIFY(PadServer::firewallFix(7777, conf, rules, "").isEmpty());
     }
 
-    void padRequiresTlsAndTrustedIdentity()
+    void tlsIsOptionalButNeverHalfSetUp()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(!PadServer::tlsConfigured(dir.path()));
+        QVERIFY(!PadServer::tlsConfigured(dir.filePath("missing")));
+        // A host alone means the owner meant to use TLS, so it must not pass
+        // as plain HTTP, and it can't load as TLS either.
+        write(dir.filePath("host"), "pad.example\n");
+        QVERIFY(PadServer::tlsConfigured(dir.path()));
+        PadServer::Tls tls;
+        QString error;
+        QVERIFY(!PadServer::loadTls(dir.path(), tls, error));
+        QVERIFY(error.contains("plain HTTP"));
+        QVERIFY(PadServer::tlsConfigured(m_tlsDir.path()));
+    }
+
+    void plainPadWorksWithoutACertificate()
+    {
+        InkModel model;
+        PadServer server(&model);
+        server.setToken("testkey123456789");
+        server.setCaptureCommand({});
+        QVERIFY2(server.listen(0), qPrintable(server.errorString()));
+        QVERIFY(!server.isSecure());
+        for (const auto &address : server.pairingUrls()) {
+            const QUrl url(address);
+            QCOMPARE(url.scheme(), QString("http"));
+            QCOMPARE(url.port(), int(server.port()));
+            QCOMPARE(url.fragment(), QString("k=testkey123456789"));
+        }
+
+        auto request = [&](const QByteArray &head) {
+            QTcpSocket socket;
+            socket.connectToHost(QHostAddress::LocalHost, server.port());
+            if (!socket.waitForConnected(2000))
+                return QByteArray();
+            socket.write(head);
+            QByteArray reply;
+            QElapsedTimer clock;
+            clock.start();
+            while (clock.elapsed() < 2000 && socket.state() != QAbstractSocket::UnconnectedState &&
+                   !reply.contains("\"t\":\"state\"")) {
+                QTest::qWait(10);
+                reply += socket.readAll();
+            }
+            return reply + socket.readAll();
+        };
+        const QByteArray page = request("GET /pad HTTP/1.1\r\nHost: pad\r\n\r\n");
+        QVERIFY(page.startsWith("HTTP/1.1 200"));
+        QVERIFY(page.contains("pad.js"));
+        const QByteArray upgrade = "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+        QVERIFY(request("GET /ws?k=wrongkey12345678 HTTP/1.1\r\n" + upgrade).startsWith("HTTP/1.1 403"));
+        const QByteArray accepted = request("GET /ws?k=testkey123456789 HTTP/1.1\r\n" + upgrade);
+        QVERIFY(accepted.startsWith("HTTP/1.1 101"));
+        QVERIFY(accepted.contains("\"t\":\"state\""));
+    }
+
+    void padOverTlsRequiresTrustedIdentity()
     {
         InkModel model;
         PadServer server(&model);
@@ -343,6 +401,8 @@ private slots:
 
         server.setToken("testkey123456789");
         QVERIFY2(server.listen(0, m_tls), qPrintable(server.errorString()));
+        QVERIFY(server.isSecure());
+        QCOMPARE(server.pairingUrls().size(), 1);
         const QUrl url(server.pairingUrl());
         QCOMPARE(url.scheme(), QString("https"));
         QCOMPARE(url.host(), m_tls.host);

@@ -178,8 +178,7 @@ void Overlay::setPadServer(PadServer *server, const QString &error) {
 }
 
 QStringList Overlay::padUrls() const {
-    const QString url = m_pad ? m_pad->pairingUrl() : QString();
-    return url.isEmpty() ? QStringList{} : QStringList{url};
+    return m_pad ? m_pad->pairingUrls() : QStringList{};
 }
 
 int Overlay::padClients() const { return m_pad ? m_pad->clientCount() : 0; }
@@ -348,6 +347,7 @@ QJsonObject Overlay::run(const QString &command, const QStringList &arguments) {
             {"output", m_output},
             {"pad", QJsonObject{{"urls", QJsonArray::fromStringList(padUrls())},
                                 {"clients", padClients()},
+                                {"secure", m_pad && m_pad->isSecure()},
                                 {"firewall", firewallFix()},
                                 {"error", m_padError}}}};
 }

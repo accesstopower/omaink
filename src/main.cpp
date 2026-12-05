@@ -80,12 +80,13 @@ QString socketPath() {
     return dir + "/omaink.sock";
 }
 
-QString keyPath() {
+// HTTPS has its own key, so a key that has crossed the network in plain
+// HTTP is never trusted over HTTPS.
+QString keyPath(bool secure) {
     QString state = qEnvironmentVariable("XDG_STATE_HOME");
     if (state.isEmpty())
         state = QDir::homePath() + "/.local/state";
-    // The old HTTP key could already have been disclosed.
-    return state + "/omaink/pad-key-tls";
+    return state + (secure ? "/omaink/pad-key-tls" : "/omaink/pad-key");
 }
 
 QString padTlsDirectory() {
@@ -237,14 +238,21 @@ int main(int argc, char *argv[]) {
             QString error;
             if (!options.pad)
                 return report(options, {{"ok", false}, {"error", "The tablet pad is disabled."}});
-            if (!PadServer::loadTls(padTlsDirectory(), tls, error))
+            const bool secure = PadServer::tlsConfigured(padTlsDirectory());
+            if (secure && !PadServer::loadTls(padTlsDirectory(), tls, error))
                 return report(options, {{"ok", false}, {"error", error}});
-            const QString key = PadServer::loadToken(keyPath(), options.arguments.value(0) == "reset", &error);
+            const QString key = PadServer::loadToken(keyPath(secure), options.arguments.value(0) == "reset", &error);
             if (!error.isEmpty())
                 return report(options, {{"ok", false}, {"error", error}});
-            const QJsonArray urls{PadServer::url(tls.host, options.port, key)};
+            QJsonArray urls;
+            if (secure)
+                urls.append(PadServer::url(tls.host, options.port, key, true));
+            else
+                for (const auto &address : PadServer::addresses())
+                    urls.append(PadServer::url(address, options.port, key, false));
             return report(options, {{"ok", true}, {"running", false},
-                                    {"pad", QJsonObject{{"urls", urls}, {"firewall", PadServer::firewallFix(options.port)}}}});
+                                    {"pad", QJsonObject{{"urls", urls}, {"secure", secure},
+                                                        {"firewall", PadServer::firewallFix(options.port)}}}});
         }
     }
 
@@ -278,12 +286,15 @@ int main(int argc, char *argv[]) {
     if (options.pad) {
         PadServer::Tls tls;
         QString error;
-        if (PadServer::loadTls(padTlsDirectory(), tls, error)) {
-            const QString key = PadServer::loadToken(keyPath(), false, &error);
+        // Without a certificate the pad uses plain HTTP; with a broken one it
+        // stays off rather than falling back.
+        const bool secure = PadServer::tlsConfigured(padTlsDirectory());
+        if (!secure || PadServer::loadTls(padTlsDirectory(), tls, error)) {
+            const QString key = PadServer::loadToken(keyPath(secure), false, &error);
             if (error.isEmpty()) {
                 pad = new PadServer(&model, &app);
                 pad->setToken(key);
-                if (!pad->listen(options.port, tls))
+                if (!(secure ? pad->listen(options.port, tls) : pad->listen(options.port)))
                     error = pad->errorString();
             }
         }
@@ -310,7 +321,7 @@ int main(int argc, char *argv[]) {
                     arguments.append(value.toString());
                 const QString command = request.value("command").toString();
                 if (command == "pad" && arguments.value(0) == "reset" && pad) {
-                    pad->setToken(PadServer::loadToken(keyPath(), true));
+                    pad->setToken(PadServer::loadToken(keyPath(pad->isSecure()), true));
                     overlay.setPadServer(pad, overlay.padError());
                 }
                 const QJsonObject reply = overlay.run(command, arguments);

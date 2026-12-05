@@ -63,8 +63,6 @@ bool isPrivate(const QHostAddress &address) {
 
 PadServer::PadServer(InkModel *model, QObject *parent)
     : QObject(parent), m_model(model), m_grimPath(QStandardPaths::findExecutable("grim")) {
-    connect(&m_server, &QTcpServer::pendingConnectionAvailable, this, &PadServer::onConnection);
-
     connect(m_model, &InkModel::changed, this, [this] { ++m_inkVersion; });
     connect(m_model, &InkModel::committed, this, [this](const StrokePtr &stroke) {
         // Frames captured from here on show this stroke.
@@ -105,6 +103,14 @@ PadServer::~PadServer() {
     m_clients.clear();
 }
 
+bool PadServer::tlsConfigured(const QString &directory) {
+    const QDir dir(directory);
+    for (const char *name : {"host", "cert.pem", "key.pem"})
+        if (dir.exists(QString::fromLatin1(name)))
+            return true;
+    return false;
+}
+
 bool PadServer::loadTls(const QString &directory, Tls &tls, QString &error) {
     tls = {};
     auto read = [&directory](const QString &name) {
@@ -127,7 +133,8 @@ bool PadServer::loadTls(const QString &directory, Tls &tls, QString &error) {
     const auto now = QDateTime::currentDateTimeUtc();
     if (!origin.isValid() || origin.host().isEmpty() || chain.isEmpty() || key.isNull() ||
         chain.first().effectiveDate() > now || chain.first().expiryDate() <= now) {
-        error = tr("The tablet pad needs a host, a current TLS certificate chain and a private key in %1. See README.md.")
+        error = tr("The tablet pad is off: %1 needs a host, a current TLS certificate chain and a private key. "
+                   "Fix them, or remove the folder to use plain HTTP. See README.md.")
                     .arg(directory);
         return false;
     }
@@ -146,15 +153,46 @@ bool PadServer::listen(quint16 port, const Tls &tls) {
         m_error = tr("The tablet pad needs a TLS certificate and private key.");
         return false;
     }
-    m_server.setSslConfiguration(tls.configuration);
-    if (m_server.listen(QHostAddress::Any, port)) {
-        m_host = tls.host;
-        return true;
+    auto server = std::make_unique<QSslServer>();
+    server->setSslConfiguration(tls.configuration);
+    if (!start(std::move(server), port))
+        return false;
+    m_secure = true;
+    m_host = tls.host;
+    return true;
+}
+
+bool PadServer::listen(quint16 port) {
+    if (!start(std::make_unique<QTcpServer>(), port))
+        return false;
+    m_secure = false;
+    m_host.clear();
+    return true;
+}
+
+bool PadServer::start(std::unique_ptr<QTcpServer> server, quint16 port) {
+    if (!server->listen(QHostAddress::Any, port)) {
+        m_error = server->serverError() == QAbstractSocket::AddressInUseError
+                      ? tr("Port %1 is already in use. Start with --port to pick another.").arg(port)
+                      : server->errorString();
+        return false;
     }
-    m_error = m_server.serverError() == QAbstractSocket::AddressInUseError
-                  ? tr("Port %1 is already in use. Start with --port to pick another.").arg(port)
-                  : m_server.errorString();
-    return false;
+    // A plain server announces connections right away; a TLS server once
+    // the handshake is done.
+    connect(server.get(), &QTcpServer::pendingConnectionAvailable, this, &PadServer::onConnection);
+    m_server = std::move(server);
+    return true;
+}
+
+QStringList PadServer::pairingUrls() const {
+    if (!isListening())
+        return {};
+    if (m_secure)
+        return {url(m_host, port(), m_token, true)};
+    QStringList urls;
+    for (const auto &address : addresses())
+        urls.append(url(address, port(), m_token, false));
+    return urls;
 }
 
 QString PadServer::loadToken(const QString &path, bool reset, QString *error) {
@@ -182,6 +220,23 @@ QString PadServer::loadToken(const QString &path, bool reset, QString *error) {
         *error = out.errorString();
     }
     return token;
+}
+
+QStringList PadServer::addresses() {
+    QStringList preferred, others;
+    for (const auto &interface : QNetworkInterface::allInterfaces()) {
+        const auto flags = interface.flags();
+        if (!(flags & QNetworkInterface::IsUp) || !(flags & QNetworkInterface::IsRunning) ||
+            (flags & QNetworkInterface::IsLoopBack))
+            continue;
+        for (const auto &entry : interface.addressEntries()) {
+            const QHostAddress address = entry.ip();
+            if (address.protocol() != QAbstractSocket::IPv4Protocol)
+                continue;
+            (isPrivate(address) ? preferred : others).append(address.toString());
+        }
+    }
+    return preferred + others;
 }
 
 QString PadServer::localSubnet() {
@@ -226,9 +281,9 @@ QString PadServer::firewallFix(quint16 port, const QString &confPath, const QStr
                             : QString("sudo ufw allow from %1 to any port %2 proto tcp comment omaink").arg(subnet).arg(port);
 }
 
-QString PadServer::url(const QString &address, quint16 port, const QString &token) {
+QString PadServer::url(const QString &address, quint16 port, const QString &token, bool secure) {
     QUrl url;
-    url.setScheme("https");
+    url.setScheme(secure ? "https" : "http");
     url.setHost(address);
     url.setPort(port);
     url.setPath("/pad");
@@ -251,7 +306,7 @@ void PadServer::setOutput(const QString &name, int logicalWidth, int physicalWid
 }
 
 void PadServer::onConnection() {
-    while (QTcpSocket *socket = m_server.nextPendingConnection()) {
+    while (QTcpSocket *socket = m_server->nextPendingConnection()) {
         auto *client = new Client;
         client->socket = socket;
         m_clients.insert(socket, client);
