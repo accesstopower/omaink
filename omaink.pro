@@ -14,7 +14,7 @@ HEADERS += \
     src/overlay.h \
     src/padserver.h \
     src/padtls.h \
-    src/tidy.h \
+    src/stabilizer.h \
     src/theme.h \
     src/translator.h \
     src/websocket.h
@@ -27,7 +27,7 @@ SOURCES += \
     src/overlay.cpp \
     src/padserver.cpp \
     src/padtls.cpp \
-    src/tidy.cpp \
+    src/stabilizer.cpp \
     src/theme.cpp \
     src/translator.cpp \
     src/websocket.cpp

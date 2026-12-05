@@ -13,10 +13,8 @@ go straight through to the apps underneath.
 - **Arrows, boxes and circles**, an **eraser**, undo and redo, and a clear
   that undo brings back.
 - **White or dark board**, for when you want a blank page instead of the screen.
-- **Neat writing**, for handwriting you'd rather didn't wander. Strokes come
-  out steadier, and a moment after you pause, each line of writing is leveled,
-  its words brought to one size and slant and spaced evenly. Your letters stay
-  exactly as you wrote them; undo brings back the original.
+- **Steady strokes**, which smooth out hand shake and tablet jitter as you
+  write, so lines come out cleaner. Nothing moves once it's written.
 - **iPad or any tablet as the drawing pad.** Open the address OmaInk shows (or
   scan its QR code) in Safari. Your computer's screen appears on the tablet,
   and what you draw there shows up live on the computer. You don't need to
@@ -62,7 +60,7 @@ you clear it.
 | `[` `]` | Thinner, thicker |
 | `N` | Nib angle (15°, 30°, 45°, 0°) |
 | `W` | White board, dark board, none |
-| `B` | Neat writing on or off |
+| `B` | Steady strokes on or off |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo |
 | `Delete` | Clear |
 | `T` | Move the toolbar to the other edge |
@@ -176,7 +174,7 @@ omaink draw | done     start or stop drawing
 omaink visible         show or hide the ink
 omaink undo | redo | clear
 omaink board [white|dark|off]
-omaink neat [on|off]
+omaink steady [on|off]
 omaink tool <pen|calligraphy|marker|highlighter|laser|arrow|rect|ellipse|eraser>
 omaink color <#hex>
 omaink pad [reset]     the tablet's address; reset makes a new key
@@ -205,13 +203,10 @@ tablet port, and `--no-pad` turns the tablet pad off.
   overlay's screen about five times a second.
 - `src/inkrenderer.cpp` draws the ink on the computer and `src/web/pad.js`
   draws it on the tablet, using the same math. Change them together.
-- Neat writing (`src/tidy.cpp`) steadies strokes where they're drawn, with a
-  "pulled string" stabilizer that `src/web/pad.js` repeats for the tablet.
-  Tidy runs on the computer 1.2 seconds after everyone stops writing: it
-  groups strokes into lines and words, then rotates, scales, shears and
-  spaces whole words within small limits. Drawings, highlighter and shapes
-  are left alone. A line you continue later lines up with what's already
-  there.
+- Steady strokes (`src/stabilizer.cpp`) use a "pulled string" stabilizer:
+  the ink follows the pen at the end of a 4-pixel string, so smaller tremor
+  never reaches the stroke. `src/web/pad.js` repeats it for the tablet, where
+  the Pencil's points arrive, so both screens get the same points.
 
 ## Develop
 

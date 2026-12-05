@@ -262,9 +262,9 @@ let socket = null;
 let you = '';
 let aspect = 16 / 9;
 let board = '';
-let neat = false;
+let steady = false;
 
-// Neat writing's stabilizer, the same as the computer's (src/tidy.cpp): the
+// Steady strokes, the same stabilizer as the computer's (src/stabilizer.cpp): the
 // ink follows the Pencil at the end of a short string, so tremor shorter than
 // the string never reaches the stroke. In pixels on a 1080-high screen.
 const STEADY_RADIUS = 4;
@@ -360,7 +360,7 @@ function buildToolbar() {
   $('redo').addEventListener('click', () => send({ t: 'redo' }));
   $('clear').addEventListener('click', () => send({ t: 'clear' }));
   $('board').addEventListener('click', () => send({ t: 'board' }));
-  $('neat').addEventListener('click', () => send({ t: 'neat', on: !neat }));
+  $('steady').addEventListener('click', () => send({ t: 'steady', on: !steady }));
   $('mirror').addEventListener('click', () => {
     settings.mirror = !settings.mirror;
     save('mirror', settings.mirror);
@@ -378,7 +378,7 @@ function refreshToolbar() {
   $('mirror').classList.toggle('on', settings.mirror && mirrorAvailable);
   $('mirror').disabled = !mirrorAvailable;
   $('board').classList.toggle('on', board !== '');
-  $('neat').classList.toggle('on', neat);
+  $('steady').classList.toggle('on', steady);
   screenImage.hidden = !settings.mirror || !mirrorAvailable || board !== '';
   sheet.className = board ? `board-${board}` : '';
 }
@@ -447,7 +447,7 @@ function receive(m) {
       you = m.you;
       committed = m.strokes;
       board = m.board || '';
-      neat = !!m.neat;
+      steady = !!m.steady;
       mirrorAvailable = m.mirror;
       if (m.aspect && Math.abs(m.aspect - aspect) > 1e-3) { aspect = m.aspect; layout(); }
       if (m.mirrorError) notice(m.mirrorError);
@@ -472,9 +472,9 @@ function receive(m) {
       refreshToolbar();
       inkDirty = true;
       break;
-    case 'neat':
-      neat = !!m.on;
-      notice(neat ? 'Neat writing on' : 'Neat writing off');
+    case 'steady':
+      steady = !!m.on;
+      notice(steady ? 'Steady strokes on' : 'Steady strokes off');
       refreshToolbar();
       break;
     case 'aspect':
@@ -517,7 +517,7 @@ function startStroke(event) {
     id, pointerId: event.pointerId, tool, color: settings.color,
     size: tool === 'eraser' ? ERASER_SIZE : SIZES[settings.size], angle: settings.nib, pts: [pointFrom(event)],
   };
-  if (neat && STEADIED.includes(tool)) current.steady = makeStabilizer(current.pts[0]);
+  if (steady && STEADIED.includes(tool)) current.steady = makeStabilizer(current.pts[0]);
   send({ t: 'begin', stroke: { id, tool, color: current.color, size: current.size, angle: current.angle, pts: current.pts } });
   if (SHAPES.includes(tool)) { holdMirrorBelow = Infinity; holdSince = Date.now(); }
   if (tool === 'eraser') eraserAt = current.pts[0];

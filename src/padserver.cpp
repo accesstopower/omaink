@@ -151,8 +151,8 @@ PadServer::PadServer(InkModel *model, QObject *parent)
     connect(m_model, &InkModel::boardChanged, this, [this] {
         broadcast({{"t", "board"}, {"board", m_model->board()}});
     });
-    connect(m_model, &InkModel::neatChanged, this, [this] {
-        broadcast({{"t", "neat"}, {"on", m_model->neat()}});
+    connect(m_model, &InkModel::steadyChanged, this, [this] {
+        broadcast({{"t", "steady"}, {"on", m_model->steady()}});
     });
 
     m_mirrorTimer.setSingleShot(true);
@@ -724,8 +724,8 @@ void PadServer::handleMessage(Client &client, const QByteArray &text) {
             m_model->setBoard(message.value("board").toString());
         else
             m_model->cycleBoard();
-    } else if (type == "neat") {
-        m_model->setNeat(message.contains("on") ? message.value("on").toBool() : !m_model->neat());
+    } else if (type == "steady") {
+        m_model->setSteady(message.contains("on") ? message.value("on").toBool() : !m_model->steady());
     } else if (type == "mirror") {
         client.mirror = message.value("on").toBool();
         scheduleMirror();
@@ -752,7 +752,7 @@ QJsonObject PadServer::stateMessage(const Client &client) const {
             {"you", QString("c%1:").arg(client.id)},
             {"strokes", strokes},
             {"board", m_model->board()},
-            {"neat", m_model->neat()},
+            {"steady", m_model->steady()},
             {"aspect", m_aspect},
             {"output", m_output},
             {"mirror", !m_grimPath.isEmpty()},

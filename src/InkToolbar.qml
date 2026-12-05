@@ -128,8 +128,8 @@ Rectangle {
                 { label: qsTr("Clear"), key: "Delete", enabled: !overlay.empty, run: function() { overlay.clear() } },
                 { label: overlay.board === "" ? qsTr("Board") : overlay.board === "white" ? qsTr("Dark board") : qsTr("No board"),
                   key: "W", enabled: true, run: function() { overlay.cycleBoard() } },
-                { label: overlay.neat ? qsTr("Neat: on") : qsTr("Neat: off"),
-                  key: "B", enabled: true, run: function() { overlay.toggleNeat() } },
+                { label: overlay.steady ? qsTr("Steady: on") : qsTr("Steady: off"),
+                  key: "B", enabled: true, run: function() { overlay.toggleSteady() } },
                 { label: "?", key: "?", enabled: true, run: function() { bar.helpRequested() } },
                 { label: qsTr("Done"), key: "Esc", enabled: true, run: function() { overlay.setDrawing(false) } }
             ]

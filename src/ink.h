@@ -57,10 +57,10 @@ public:
     // Strokes still being drawn, followed by lasers that are fading.
     QList<StrokePtr> liveStrokes() const;
 
-    // Neat writing: strokes are steadied as they're drawn and lines of
-    // writing tidied after a pause. Shared by every device drawing.
-    bool neat() const { return m_neat; }
-    void setNeat(bool neat);
+    // Steady strokes: pen strokes are smoothed as they're drawn, on every
+    // device drawing.
+    bool steady() const { return m_steady; }
+    void setSteady(bool steady);
 
     QString board() const { return m_board; }
     void setBoard(const QString &board);
@@ -78,10 +78,6 @@ public:
     // Drops every unfinished stroke whose id starts with the prefix, as when a
     // tablet disconnects in the middle of a stroke.
     void cancelPrefix(const QString &prefix);
-    bool hasLive() const { return !m_live.isEmpty(); }
-    // Swaps finished strokes for new versions with the same ids, as one step
-    // that undo reverses.
-    void replace(const QList<StrokePtr> &strokes);
 
     void undo();
     void redo();
@@ -107,7 +103,7 @@ signals:
     // The list was replaced (undo, redo, clear).
     void reset();
     void boardChanged();
-    void neatChanged();
+    void steadyChanged();
     void historyChanged();
 
 private:
@@ -122,6 +118,6 @@ private:
     QList<QList<StrokePtr>> m_redo;
     QHash<QString, QList<StrokePtr>> m_eraseBefore;
     QString m_board;
-    bool m_neat = false;
+    bool m_steady = false;
     double m_aspect = 16.0 / 9.0;
 };

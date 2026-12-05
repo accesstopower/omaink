@@ -32,13 +32,12 @@ Overlay::Overlay(InkModel *model, QObject *parent) : QObject(parent), m_model(mo
     connect(m_model, &InkModel::removed, this, &Overlay::historyChanged);
     connect(m_model, &InkModel::boardChanged, this, &Overlay::boardChanged);
 
-    m_tidier = new Tidier(m_model, this);
     // Remembered between runs, since it's a matter of taste, not of the moment.
-    m_model->setNeat(QSettings("omaink", "omaink").value("neat", false).toBool());
-    connect(m_model, &InkModel::neatChanged, this, [this] {
-        QSettings("omaink", "omaink").setValue("neat", m_model->neat());
-        emit notify(m_model->neat() ? tr("Neat writing on") : tr("Neat writing off"));
-        emit neatChanged();
+    m_model->setSteady(QSettings("omaink", "omaink").value("steady", false).toBool());
+    connect(m_model, &InkModel::steadyChanged, this, [this] {
+        QSettings("omaink", "omaink").setValue("steady", m_model->steady());
+        emit notify(m_model->steady() ? tr("Steady strokes on") : tr("Steady strokes off"));
+        emit steadyChanged();
     });
 }
 
@@ -280,9 +279,9 @@ void Overlay::beginLocal(QPointF point, bool erase) {
     stroke->size = stroke->tool == "eraser" ? 16 : sizePresets.at(m_sizeIndex);
     stroke->angle = m_nibAngle;
     stroke->pts.append({point.x(), point.y(), currentPressure()});
-    m_steadying = m_model->neat() && Tidy::steadies(stroke->tool);
+    m_steadying = m_model->steady() && Stabilizer::steadies(stroke->tool);
     if (m_steadying) {
-        m_stabilizer = Tidy::Stabilizer(m_model->aspect());
+        m_stabilizer = Stabilizer(m_model->aspect());
         m_stabilizer.start(stroke->pts.first());
     }
     if (m_model->begin(stroke))
@@ -345,13 +344,13 @@ QJsonObject Overlay::run(const QString &command, const QStringList &arguments) {
         undo();
     else if (command == "redo")
         redo();
-    else if (command == "neat") {
+    else if (command == "steady") {
         if (argument.isEmpty())
-            toggleNeat();
+            toggleSteady();
         else if (argument == "on" || argument == "off")
-            m_model->setNeat(argument == "on");
+            m_model->setSteady(argument == "on");
         else
-            return {{"ok", false}, {"error", tr("Neat writing is on or off.")}};
+            return {{"ok", false}, {"error", tr("Steady strokes are on or off.")}};
     } else if (command == "board") {
         if (argument.isEmpty())
             cycleBoard();
@@ -379,7 +378,7 @@ QJsonObject Overlay::run(const QString &command, const QStringList &arguments) {
             {"tool", m_tool},
             {"color", m_color},
             {"board", m_model->board().isEmpty() ? QString("off") : m_model->board()},
-            {"neat", m_model->neat()},
+            {"steady", m_model->steady()},
             {"strokes", int(m_model->strokes().size())},
             {"output", m_output},
             {"pad", QJsonObject{{"urls", QJsonArray::fromStringList(padUrls())},
