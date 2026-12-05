@@ -68,6 +68,34 @@ void InkModel::setBoard(const QString &board) {
     emit changed();
 }
 
+void InkModel::setNeat(bool neat) {
+    if (neat == m_neat)
+        return;
+    m_neat = neat;
+    emit neatChanged();
+}
+
+void InkModel::replace(const QList<StrokePtr> &strokes) {
+    QHash<QString, StrokePtr> byId;
+    for (const auto &stroke : strokes)
+        byId.insert(stroke->id, stroke);
+    QList<StrokePtr> next = m_strokes;
+    bool different = false;
+    for (auto &stroke : next) {
+        const auto update = byId.value(stroke->id);
+        if (update && update != stroke) {
+            stroke = update;
+            different = true;
+        }
+    }
+    if (!different)
+        return;
+    pushUndo(m_strokes);
+    m_strokes = next;
+    emit reset();
+    emit changed();
+}
+
 void InkModel::cycleBoard() {
     setBoard(boards.at((boards.indexOf(m_board) + 1) % boards.size()));
 }

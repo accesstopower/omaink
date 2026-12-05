@@ -6,7 +6,7 @@ TEMPLATE = app
 INCLUDEPATH += ../src
 LIBS += -lLayerShellQtInterface
 
-HEADERS += ../src/ink.h ../src/inkrenderer.h ../src/padserver.h ../src/padtls.h ../src/theme.h ../src/translator.h ../src/websocket.h
-SOURCES += omaink_tests.cpp ../src/ink.cpp ../src/inkrenderer.cpp ../src/padserver.cpp ../src/padtls.cpp \
+HEADERS += ../src/ink.h ../src/inkrenderer.h ../src/padserver.h ../src/padtls.h ../src/tidy.h ../src/theme.h ../src/translator.h ../src/websocket.h
+SOURCES += omaink_tests.cpp ../src/ink.cpp ../src/inkrenderer.cpp ../src/padserver.cpp ../src/padtls.cpp ../src/tidy.cpp \
            ../src/theme.cpp ../src/translator.cpp ../src/websocket.cpp
 RESOURCES += ../src/resources.qrc

@@ -48,6 +48,10 @@ Commands:
   clear           Clear the ink (undo brings it back)
   board [white|dark|off]
                   Draw on a blank board instead of the screen
+  neat [on|off]   Neat writing: steadier strokes, and lines of writing
+                  straightened after a pause
+  neat [on|off]   Neat writing: steadier strokes, and lines of writing
+                  straightened after a pause
   tool <name>     pen, calligraphy, marker, highlighter, laser,
                   arrow, rect, ellipse or eraser
   color <#hex>    Ink color, like #ff3b30
@@ -187,12 +191,13 @@ int report(const Options &options, const QJsonObject &reply) {
             print("OmaInk isn't running.");
             return 1;
         }
-        print(QString("%1, %2 strokes, %3 on %4, board %5, %6 tablet(s)")
+        print(QString("%1, %2 strokes, %3 on %4, board %5, %6 tablet(s), neat writing %7")
                   .arg(reply.value("drawing").toBool() ? "Drawing" : "Not drawing")
                   .arg(reply.value("strokes").toInt())
                   .arg(reply.value("tool").toString(), reply.value("output").toString(),
                        reply.value("board").toString())
-                  .arg(reply.value("pad").toObject().value("clients").toInt()));
+                  .arg(reply.value("pad").toObject().value("clients").toInt())
+                  .arg(reply.value("neat").toBool() ? "on" : "off"));
     }
     return 0;
 }

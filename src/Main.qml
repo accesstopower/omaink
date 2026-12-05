@@ -74,6 +74,7 @@ Window {
     Shortcut { enabled: win.keysLive; sequence: "E"; context: Qt.ApplicationShortcut; onActivated: overlay.tool = "eraser" }
     Shortcut { enabled: win.keysLive; sequence: "N"; context: Qt.ApplicationShortcut; onActivated: overlay.cycleNib() }
     Shortcut { enabled: win.keysLive; sequence: "W"; context: Qt.ApplicationShortcut; onActivated: overlay.cycleBoard() }
+    Shortcut { enabled: win.keysLive; sequence: "B"; context: Qt.ApplicationShortcut; onActivated: overlay.toggleNeat() }
     Shortcut { enabled: win.keysLive; sequence: "T"; context: Qt.ApplicationShortcut; onActivated: win.toolbarAtBottom = !win.toolbarAtBottom }
     Shortcut { enabled: win.keysLive; sequence: "["; context: Qt.ApplicationShortcut; onActivated: overlay.stepSize(-1) }
     Shortcut { enabled: win.keysLive; sequence: "]"; context: Qt.ApplicationShortcut; onActivated: overlay.stepSize(1) }

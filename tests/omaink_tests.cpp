@@ -18,6 +18,7 @@
 #include "padserver.h"
 #include "padtls.h"
 #include "theme.h"
+#include "tidy.h"
 #include "translator.h"
 #include "websocket.h"
 
@@ -68,6 +69,79 @@ int coverage(const QPainterPath &path, const QSize &size) {
         for (int x = 0; x < image.width(); ++x)
             count += qAlpha(image.pixel(x, y)) > 128;
     return count;
+}
+
+
+// Synthetic handwriting on a 1920x1080 screen. Each letter is one stroke: a
+// loop sitting on the baseline, with a stem for tall letters. A word's
+// strokes get ids "w<word>-<n>".
+constexpr double screenW = 1920, screenH = 1080, screenAspect = screenW / screenH;
+
+struct Pen {
+    double tilt = 0;   // radians, the whole line, around the origin
+    QPointF origin;
+    StrokePtr make(const QString &id, QVector<QPointF> pixels) const {
+        auto stroke = StrokePtr::create();
+        stroke->id = id;
+        stroke->tool = "pen";
+        const double c = std::cos(tilt), s = std::sin(tilt);
+        for (const auto &p : pixels) {
+            const double dx = p.x() - origin.x(), dy = p.y() - origin.y();
+            stroke->pts.append({(origin.x() + dx * c - dy * s) / screenW, (origin.y() + dx * s + dy * c) / screenH, 0.5});
+        }
+        return stroke;
+    }
+};
+
+// Letters of one word, starting at x on the given baseline. `slant` shifts
+// x by that much per pixel above the baseline.
+QList<StrokePtr> word(const Pen &pen, int index, double x, double base, double size, double slant,
+                      int letters = 4, bool dotted = false) {
+    QList<StrokePtr> strokes;
+    for (int n = 0; n < letters; ++n) {
+        const double cx = x + n * 0.8 * size;
+        QVector<QPointF> pts;
+        for (int k = 0; k <= 24; ++k) {
+            const double a = 2 * M_PI * k / 24;
+            const double px = cx + 0.3 * size * std::cos(a), py = base - size / 2 + size / 2 * std::sin(a);
+            pts.append({px + slant * (base - py), py});
+        }
+        if (n == 1)  // a tall letter, like an l
+            for (int k = 0; k <= 12; ++k) {
+                const double py = base - 2 * size * k / 12;
+                pts.append({cx + 0.3 * size + slant * (base - py), py});
+            }
+        strokes.append(pen.make(QString("w%1-%2").arg(index).arg(n), pts));
+    }
+    if (dotted) {
+        const double cx = x + 2 * 0.8 * size, py = base - 1.6 * size;
+        strokes.append(pen.make(QString("w%1-dot").arg(index), {{cx + slant * (base - py), py}, {cx + 1 + slant * (base - py), py + 1}}));
+    }
+    return strokes;
+}
+
+// A word's baseline and body height, measured like Tidy does, in pixels.
+struct Measured {
+    double base, size, left, right;
+};
+
+Measured measure(const QList<StrokePtr> &strokes, const QString &prefix) {
+    QVector<double> ys;
+    double left = 1e9, right = -1e9;
+    for (const auto &stroke : strokes)
+        if (stroke->id.startsWith(prefix) && !stroke->id.endsWith("dot"))
+            for (const auto &p : stroke->pts) {
+                ys.append(p.y * screenH);
+                left = std::min(left, p.x * screenW);
+                right = std::max(right, p.x * screenW);
+            }
+    std::sort(ys.begin(), ys.end());
+    auto at = [&](double q) { return ys[int(q * (ys.size() - 1))]; };
+    return {at(0.8), at(0.8) - at(0.2), left, right};
+}
+
+double spread(const QVector<double> &values) {
+    return *std::max_element(values.begin(), values.end()) - *std::min_element(values.begin(), values.end());
 }
 
 }
@@ -730,6 +804,186 @@ private slots:
         QByteArray received;
         QTRY_VERIFY_WITH_TIMEOUT((received += socket.readAll()).contains(QByteArray("\x82\x0c", 2)), 3000);
         QVERIFY(received.contains("JPEGDATA"));
+    }
+
+    void tidyLevelsAndEvensALine()
+    {
+        // Four words drifting uphill at 6 degrees, in uneven sizes.
+        Pen pen{-6 * M_PI / 180, {200, 500}};
+        const double sizes[] = {24, 30, 20, 27};
+        QList<StrokePtr> pending;
+        double x = 200;
+        for (int w = 0; w < 4; ++w) {
+            pending += word(pen, w, x, 500, sizes[w], 0.05 * (w % 2), 4, w == 2);
+            x += 4 * 0.8 * sizes[w] + 1.6 * 24;
+        }
+        auto measureAll = [](const QList<StrokePtr> &strokes) {
+            QVector<double> bases, heights;
+            for (int w = 0; w < 4; ++w) {
+                const auto m = measure(strokes, QString("w%1-").arg(w));
+                bases.append(m.base);
+                heights.append(m.size);
+            }
+            return std::make_pair(bases, heights);
+        };
+        const auto [basesBefore, sizesBefore] = measureAll(pending);
+        const auto result = Tidy::arrange(pending, {}, screenAspect);
+        QCOMPARE(result.size(), pending.size());
+        for (int i = 0; i < result.size(); ++i)
+            QCOMPARE(result[i]->id, pending[i]->id);
+        const auto [basesAfter, sizesAfter] = measureAll(result);
+
+        QVERIFY2(spread(basesBefore) > 30, qPrintable(QString::number(spread(basesBefore))));
+        QVERIFY2(spread(basesAfter) < 2.5, qPrintable(QString::number(spread(basesAfter))));
+        QVERIFY2(spread(sizesAfter) < spread(sizesBefore) / 2, qPrintable(QString::number(spread(sizesAfter))));
+
+        // The dot over the i stays over its word.
+        auto dotOffset = [](const QList<StrokePtr> &strokes) {
+            StrokePtr dot;
+            for (const auto &s : strokes)
+                if (s->id == "w2-dot")
+                    dot = s;
+            const auto m = measure(strokes, "w2-");
+            return QPointF(dot->pts.first().x * screenW - m.left, m.base - dot->pts.first().y * screenH) / m.size;
+        };
+        const QPointF before = dotOffset(pending), after = dotOffset(result);
+        QVERIFY2(std::abs(before.x() - after.x()) < 0.6 && std::abs(before.y() - after.y()) < 0.6,
+                 qPrintable(QString("%1,%2 -> %3,%4").arg(before.x()).arg(before.y()).arg(after.x()).arg(after.y())));
+
+        // Words never run into each other.
+        for (int w = 1; w < 4; ++w)
+            QVERIFY(measure(result, QString("w%1-").arg(w)).left > measure(result, QString("w%1-").arg(w - 1)).right);
+    }
+
+    void tidyKeepsLinesApart()
+    {
+        // Two lines of three words, the second one written a line lower.
+        Pen pen{-3 * M_PI / 180, {200, 500}};
+        QList<StrokePtr> pending;
+        for (int w = 0; w < 3; ++w) {
+            pending += word(pen, w, 200 + w * 110, 500, 25, 0);
+            pending += word(pen, w + 3, 200 + w * 110, 565, 25, 0);
+        }
+        const auto result = Tidy::arrange(pending, {}, screenAspect);
+        QVector<double> first, second;
+        for (int w = 0; w < 3; ++w) {
+            first.append(measure(result, QString("w%1-").arg(w)).base);
+            second.append(measure(result, QString("w%1-").arg(w + 3)).base);
+        }
+        QVERIFY(spread(first) < 2.5 && spread(second) < 2.5);
+        QVERIFY2(std::abs((second[0] - first[0]) - 65) < 8, qPrintable(QString::number(second[0] - first[0])));
+    }
+
+    void tidyEvensSlant()
+    {
+        Pen pen;
+        QList<StrokePtr> pending;
+        const double slants[] = {0.0, 0.35, 0.0};
+        for (int w = 0; w < 3; ++w)
+            pending += word(pen, w, 200 + w * 150, 500, 25, slants[w]);
+        const auto result = Tidy::arrange(pending, {}, screenAspect);
+        // The leaning word's stem is pushed most of the way upright.
+        auto lean = [](const QList<StrokePtr> &strokes) {
+            for (const auto &s : strokes)
+                if (s->id == "w1-1") {
+                    const auto &top = s->pts.last(), &foot = s->pts[25];
+                    return (top.x - foot.x) * screenW / ((foot.y - top.y) * screenH);
+                }
+            return 0.0;
+        };
+        QVERIFY2(lean(result) < lean(pending) - 0.15, qPrintable(QString("%1 -> %2").arg(lean(pending)).arg(lean(result))));
+    }
+
+    void tidyLeavesDrawingsAndLoneWordsAlone()
+    {
+        Pen pen;
+        QList<StrokePtr> pending = word(pen, 0, 200, 500, 25, 0);
+        // A lone word has nothing to line up with.
+        auto result = Tidy::arrange(pending, {}, screenAspect);
+        for (int i = 0; i < pending.size(); ++i)
+            QVERIFY(result[i] == pending[i]);
+
+        // A big circle among words is a drawing.
+        QVector<QPointF> circle;
+        for (int k = 0; k <= 48; ++k)
+            circle.append({900 + 200 * std::cos(2 * M_PI * k / 48), 480 + 200 * std::sin(2 * M_PI * k / 48)});
+        pending += word(Pen{0.05, {200, 500}}, 1, 360, 500, 25, 0);
+        pending.append(pen.make("drawing", circle));
+        result = Tidy::arrange(pending, {}, screenAspect);
+        QVERIFY(result.last() == pending.last());
+        QVERIFY(result.first() != pending.first() || result[5] != pending[5]);
+
+        // A highlighter is never moved.
+        pending.last()->tool = "highlighter";
+        QVERIFY(Tidy::arrange(pending, {}, screenAspect).last() == pending.last());
+    }
+
+    void tidyContinuesALine()
+    {
+        Pen pen;
+        const QList<StrokePtr> earlier = word(pen, 0, 200, 500, 25, 0);
+        // The next word lands a little high and a little big.
+        const QList<StrokePtr> next = word(pen, 1, 330, 488, 29, 0);
+        const auto result = Tidy::arrange(next, earlier, screenAspect);
+        const auto target = measure(earlier, "w0-"), after = measure(result, "w1-");
+        QVERIFY2(std::abs(after.base - target.base) < 2, qPrintable(QString("%1 vs %2").arg(after.base).arg(target.base)));
+        QVERIFY2(std::abs(after.size - target.size) < 2, qPrintable(QString("%1 vs %2").arg(after.size).arg(target.size)));
+    }
+
+    void stabilizerSmoothsTremorAndReachesTheEnd()
+    {
+        Tidy::Stabilizer steady(screenAspect);
+        auto at = [](double px, double py) { return InkPoint{px / screenW, py / screenH, 0.5}; };
+        steady.start(at(100, 500));
+        QVector<InkPoint> out;
+        for (int k = 1; k <= 200; ++k)
+            out += steady.add(at(100 + k * 2, 500 + ((k % 2) ? 1.5 : -1.5)));  // tremor of 3 px
+        out += steady.finish();
+        QVERIFY(out.size() > 50);
+        double worst = 0;
+        for (int k = 0; k < out.size() - 1; ++k)
+            worst = std::max(worst, std::abs(out[k].y * screenH - 500));
+        QVERIFY2(worst < 0.8, qPrintable(QString::number(worst)));
+        QCOMPARE(out.last().x * screenW, 500.0);
+    }
+
+    void tidierRunsAfterAPauseAndUndoes()
+    {
+        InkModel model;
+        model.setAspect(screenAspect);
+        Tidier tidier(&model);
+        QList<StrokePtr> written;
+        Pen pen{-6 * M_PI / 180, {200, 500}};
+        for (int w = 0; w < 3; ++w)
+            written += word(pen, w, 200 + w * 130, 500, 25, 0);
+        auto write = [&] {
+            for (const auto &stroke : written) {
+                auto copy = StrokePtr::create(*stroke);
+                const auto pts = copy->pts;
+                copy->pts = {pts.first()};
+                QVERIFY(model.begin(copy));
+                model.extend(copy->id, pts.mid(1));
+                model.end(copy->id, 0);
+            }
+        };
+        // Off: nothing moves.
+        write();
+        tidier.tidyNow();
+        QCOMPARE(measure(model.strokes(), "w0-").base, measure(written, "w0-").base);
+        model.clear();
+
+        model.setNeat(true);
+        write();
+        QSignalSpy reset(&model, &InkModel::reset);
+        QTRY_COMPARE_WITH_TIMEOUT(reset.size(), 1, Tidier::pauseMs + 1000);
+        QVector<double> bases;
+        for (int w = 0; w < 3; ++w)
+            bases.append(measure(model.strokes(), QString("w%1-").arg(w)).base);
+        QVERIFY(spread(bases) < 2.5);
+        // Undo brings back the writing as it was drawn.
+        model.undo();
+        QCOMPARE(measure(model.strokes(), "w2-").base, measure(written, "w2-").base);
+        QCOMPARE(model.strokes().size(), written.size());
     }
 
     void themeFallsBack()

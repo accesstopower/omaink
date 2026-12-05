@@ -25,6 +25,7 @@ Rectangle {
         ["[  ]", qsTr("Thinner, thicker")],
         ["N", qsTr("Nib angle")],
         ["W", qsTr("White board, dark board, none")],
+        ["B", qsTr("Neat writing: steadier strokes, lines straightened after a pause")],
         [qsTr("Ctrl+Z"), qsTr("Undo")],
         [qsTr("Ctrl+Shift+Z"), qsTr("Redo")],
         [qsTr("Delete"), qsTr("Clear (undo brings it back)")],

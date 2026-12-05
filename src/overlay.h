@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ink.h"
+#include "tidy.h"
 
 #include <QElapsedTimer>
 #include <QJsonObject>
@@ -25,6 +26,7 @@ class Overlay : public QObject {
     Q_PROPERTY(int sizeIndex READ sizeIndex WRITE setSizeIndex NOTIFY sizeChanged)
     Q_PROPERTY(int nibAngle READ nibAngle NOTIFY nibAngleChanged)
     Q_PROPERTY(QString board READ board NOTIFY boardChanged)
+    Q_PROPERTY(bool neat READ neat NOTIFY neatChanged)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyChanged)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
     Q_PROPERTY(bool empty READ empty NOTIFY historyChanged)
@@ -60,6 +62,7 @@ public:
     void setSizeIndex(int index);
     int nibAngle() const { return m_nibAngle; }
     QString board() const { return m_model->board(); }
+    bool neat() const { return m_model->neat(); }
     bool canUndo() const { return m_model->canUndo(); }
     bool canRedo() const { return m_model->canRedo(); }
     bool empty() const { return m_model->isEmpty(); }
@@ -79,6 +82,7 @@ public:
     Q_INVOKABLE void redo() { m_model->redo(); }
     Q_INVOKABLE void clear() { m_model->clear(); }
     Q_INVOKABLE void cycleBoard() { m_model->cycleBoard(); }
+    Q_INVOKABLE void toggleNeat() { m_model->setNeat(!m_model->neat()); }
     Q_INVOKABLE void cycleNib();
     Q_INVOKABLE void stepSize(int delta) { setSizeIndex(m_sizeIndex + delta); }
 
@@ -101,6 +105,7 @@ signals:
     void sizeChanged();
     void nibAngleChanged();
     void boardChanged();
+    void neatChanged();
     void historyChanged();
     void padChanged();
     void outputChanged();
@@ -123,6 +128,9 @@ private:
     double currentPressure() const;
 
     InkModel *m_model;
+    Tidier *m_tidier;
+    Tidy::Stabilizer m_stabilizer;
+    bool m_steadying = false;
     QPointer<QQuickWindow> m_window;
     QPointer<PadServer> m_pad;
     QString m_padError;

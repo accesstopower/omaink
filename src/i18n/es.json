@@ -43,5 +43,11 @@
   "Draw from a tablet": "Dibuja desde una tableta",
   "Scan this on an iPad or tablet on the same Wi-Fi, or open the address in its browser.": "Escanea esto con un iPad o tableta en la misma Wi-Fi, o abre la dirección en su navegador.",
   "The tablet pad is turned off.": "El panel para tableta está desactivado.",
-  "No tablet connected yet": "Aún no hay tabletas conectadas"
+  "No tablet connected yet": "Aún no hay tabletas conectadas",
+  "Neat writing on": "Escritura ordenada activada",
+  "Neat writing off": "Escritura ordenada desactivada",
+  "Neat writing is on or off.": "La escritura ordenada está activada o desactivada.",
+  "Neat: on": "Ordenada: sí",
+  "Neat: off": "Ordenada: no",
+  "Neat writing: steadier strokes, lines straightened after a pause": "Escritura ordenada: trazos más firmes y líneas enderezadas tras una pausa"
 }

@@ -262,6 +262,36 @@ let socket = null;
 let you = '';
 let aspect = 16 / 9;
 let board = '';
+let neat = false;
+
+// Neat writing's stabilizer, the same as the computer's (src/tidy.cpp): the
+// ink follows the Pencil at the end of a short string, so tremor shorter than
+// the string never reaches the stroke. In pixels on a 1080-high screen.
+const STEADY_RADIUS = 4;
+const STEADIED = ['pen', 'calligraphy', 'marker', 'highlighter'];
+
+function steadyDistance(a, b) {
+  return Math.hypot((a[0] - b[0]) * aspect * 1080, (a[1] - b[1]) * 1080);
+}
+
+function makeStabilizer(first) {
+  let at = first, pen = first;
+  return {
+    add(point) {
+      pen = point;
+      const d = steadyDistance(point, at);
+      if (d <= STEADY_RADIUS) return [];
+      const t = (d - STEADY_RADIUS) / d;
+      at = [at[0] + (point[0] - at[0]) * t, at[1] + (point[1] - at[1]) * t, point[2]];
+      return [at];
+    },
+    finish() {
+      if (steadyDistance(pen, at) < 0.5) return [];
+      at = pen;
+      return [pen];
+    },
+  };
+}
 let committed = [];
 let mirrorAvailable = true;
 let retryDelay = 500;
@@ -330,6 +360,7 @@ function buildToolbar() {
   $('redo').addEventListener('click', () => send({ t: 'redo' }));
   $('clear').addEventListener('click', () => send({ t: 'clear' }));
   $('board').addEventListener('click', () => send({ t: 'board' }));
+  $('neat').addEventListener('click', () => send({ t: 'neat', on: !neat }));
   $('mirror').addEventListener('click', () => {
     settings.mirror = !settings.mirror;
     save('mirror', settings.mirror);
@@ -347,6 +378,7 @@ function refreshToolbar() {
   $('mirror').classList.toggle('on', settings.mirror && mirrorAvailable);
   $('mirror').disabled = !mirrorAvailable;
   $('board').classList.toggle('on', board !== '');
+  $('neat').classList.toggle('on', neat);
   screenImage.hidden = !settings.mirror || !mirrorAvailable || board !== '';
   sheet.className = board ? `board-${board}` : '';
 }
@@ -415,6 +447,7 @@ function receive(m) {
       you = m.you;
       committed = m.strokes;
       board = m.board || '';
+      neat = !!m.neat;
       mirrorAvailable = m.mirror;
       if (m.aspect && Math.abs(m.aspect - aspect) > 1e-3) { aspect = m.aspect; layout(); }
       if (m.mirrorError) notice(m.mirrorError);
@@ -438,6 +471,11 @@ function receive(m) {
       board = m.board || '';
       refreshToolbar();
       inkDirty = true;
+      break;
+    case 'neat':
+      neat = !!m.on;
+      notice(neat ? 'Neat writing on' : 'Neat writing off');
+      refreshToolbar();
       break;
     case 'aspect':
       aspect = m.aspect;
@@ -479,6 +517,7 @@ function startStroke(event) {
     id, pointerId: event.pointerId, tool, color: settings.color,
     size: tool === 'eraser' ? ERASER_SIZE : SIZES[settings.size], angle: settings.nib, pts: [pointFrom(event)],
   };
+  if (neat && STEADIED.includes(tool)) current.steady = makeStabilizer(current.pts[0]);
   send({ t: 'begin', stroke: { id, tool, color: current.color, size: current.size, angle: current.angle, pts: current.pts } });
   if (SHAPES.includes(tool)) { holdMirrorBelow = Infinity; holdSince = Date.now(); }
   if (tool === 'eraser') eraserAt = current.pts[0];
@@ -488,11 +527,18 @@ function extendStroke(event) {
   const events = event.getCoalescedEvents ? event.getCoalescedEvents() : [event];
   for (const e of events.length ? events : [event]) {
     const point = pointFrom(e);
-    if (SHAPES.includes(current.tool)) current.pts = [current.pts[0], point];
-    else current.pts.push(point);
-    pendingPoints.push(point);
+    if (SHAPES.includes(current.tool)) {
+      current.pts = [current.pts[0], point];
+      pendingPoints.push(point);
+    } else {
+      for (const p of current.steady ? current.steady.add(point) : [point]) {
+        current.pts.push(p);
+        pendingPoints.push(p);
+      }
+    }
   }
-  predicted = event.getPredictedEvents ? event.getPredictedEvents().map(pointFrom) : [];
+  // Predicted points run ahead of the raw pen, which the steadied ink trails.
+  predicted = !current.steady && event.getPredictedEvents ? event.getPredictedEvents().map(pointFrom) : [];
   if (current.tool === 'eraser') eraserAt = current.pts[current.pts.length - 1];
 }
 
@@ -505,6 +551,8 @@ function flush() {
 
 function finishStroke(cancelled) {
   if (!current) return;
+  if (current.steady && !cancelled)
+    for (const p of current.steady.finish()) { current.pts.push(p); pendingPoints.push(p); }
   flush();
   send({ t: cancelled ? 'cancel' : 'end', id: current.id });
   if (!cancelled && current.tool === 'laser') {
