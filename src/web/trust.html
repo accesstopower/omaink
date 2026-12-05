@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111214">
+<link rel="icon" href="/icon.png">
+<title>Trust this computer · OmaInk</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #111214; color: #e8e8ea; font: 17px/1.5 -apple-system, system-ui, sans-serif; }
+  main { max-width: 34rem; margin: 0 auto; padding: 2rem 1.25rem 3rem; }
+  h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
+  .sub { color: #a0a0a8; margin: 0 0 1.75rem; }
+  ol { padding-left: 1.25rem; }
+  li { margin: 0 0 1rem; }
+  .button { display: inline-block; background: #ffd60a; color: #111; font-weight: 600; text-decoration: none;
+            padding: .7rem 1.2rem; border-radius: .7rem; margin: .4rem 0; }
+  .path { color: #ffd60a; }
+  code { font: 13px/1.6 ui-monospace, Menlo, monospace; word-break: break-all; color: #c8c8d0; }
+  .card { background: #1b1c20; border-radius: .8rem; padding: 1rem 1.1rem; margin: 1.5rem 0; }
+  .card p { margin: 0 0 .5rem; }
+  small { color: #8a8a92; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Trust this computer</h1>
+  <p class="sub">Once per tablet, so the OmaInk pad on <b>{{computer}}</b> can use a private, encrypted connection.</p>
+
+  <ol>
+    <li>
+      <a class="button" href="/trust/omaink.mobileconfig">Download the profile</a><br>
+      Safari asks whether to allow the download. Tap <b>Allow</b>, then <b>Close</b>.
+    </li>
+    <li>Open <span class="path">Settings → Profile Downloaded</span> (or <span class="path">General → VPN &amp; Device Management</span>), tap the OmaInk profile, and tap <b>Install</b>.</li>
+    <li>Open <span class="path">Settings → General → About → Certificate Trust Settings</span> and turn on the OmaInk certificate.</li>
+    <li>Back on the computer, run <code>omaink pad</code> (or press <b>?</b> while drawing) and scan the code again.</li>
+  </ol>
+
+  <div class="card">
+    <p><b>Check before you install.</b> This page reached you without encryption, so compare the profile's
+      <b>SHA-256</b> fingerprint (in the profile, tap <b>More Details</b>, then the certificate) with the one
+      <code>omaink pad trust</code> printed on the computer. It should be:</p>
+    <code>{{fingerprint}}</code>
+  </div>
+
+  <p><small>The certificate only works for home and office network addresses, so it can't be used to
+    impersonate websites. Remove it any time under <span class="path">General → VPN &amp; Device Management</span>.
+    Android tablets: <a href="/trust/omaink-ca.cer">download the certificate</a> and install it under
+    Settings → Security → Encryption &amp; credentials.</small></p>
+</main>
+</body>
+</html>

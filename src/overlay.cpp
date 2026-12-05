@@ -162,6 +162,10 @@ void Overlay::setInkVisible(bool visible) {
 }
 
 void Overlay::setPadServer(PadServer *server, const QString &error) {
+    // Called again when the pad's address or mode changes, so the old
+    // connection goes first or each tablet would be announced twice.
+    if (m_pad)
+        disconnect(m_pad, &PadServer::clientsChanged, this, nullptr);
     m_pad = server;
     m_padError = error;
     if (m_pad) {
@@ -191,6 +195,8 @@ QString Overlay::firewallFix() const {
 void Overlay::makeQrCode() {
     const QString qrencode = QStandardPaths::findExecutable("qrencode");
     const QStringList urls = padUrls();
+    if (urls.isEmpty())
+        m_qrSource.clear();
     if (qrencode.isEmpty() || urls.isEmpty())
         return;
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);

@@ -7,9 +7,8 @@
 #include <QObject>
 #include <QProcess>
 #include <QSslConfiguration>
-#include <QSslServer>
 #include <QStringList>
-#include <memory>
+#include <QTcpServer>
 #include <QTimer>
 
 class QTcpSocket;
@@ -17,8 +16,9 @@ class QTcpSocket;
 // Serves the drawing pad to a tablet's browser and carries its strokes into
 // the ink model, and the computer's screen back to the tablet so you can see
 // what you're drawing on. Everything after the page itself needs the pairing
-// key from the pad's address. It runs over HTTPS when the owner has set up a
-// certificate, and over plain HTTP on the local network otherwise.
+// key from the pad's address. It runs over HTTPS when a certificate is set
+// up, and over plain HTTP on the local network otherwise. With HTTPS, plain
+// requests on the same port get the certificate to trust, or a redirect.
 class PadServer : public QObject {
     Q_OBJECT
 
@@ -27,25 +27,34 @@ public:
     ~PadServer() override;
 
     struct Tls {
-        QString host;
+        // Names or addresses the certificate covers, best first.
+        QStringList hosts;
         QSslConfiguration configuration;
+        // OmaInk's own certificate authority, in DER, for tablets to trust.
+        // Empty when the certificate comes from elsewhere.
+        QByteArray authority;
     };
     // True when any of the TLS files is in the directory. A partly set up
     // directory still counts, so a broken certificate never quietly falls
     // back to plain HTTP.
     static bool tlsConfigured(const QString &directory);
+    // The `host` file may list several names or addresses, one per line.
     static bool loadTls(const QString &directory, Tls &tls, QString &error);
-    // Plain HTTP and WebSockets, for tablets on the same network.
     bool listen(quint16 port);
-    // HTTPS and secure WebSockets with the owner's certificate.
     bool listen(quint16 port, const Tls &tls);
-    bool isSecure() const { return m_secure; }
+    // Switches between plain HTTP, HTTPS and off while running. Tablets that
+    // connected the other way are dropped and reconnect with the new address.
+    void setPlain();
+    void setTls(const Tls &tls);
+    void setUnavailable();
+    bool isSecure() const { return !m_tls.hosts.isEmpty(); }
+    bool isAvailable() const { return m_available; }
     // The addresses a tablet can open, best first.
     QStringList pairingUrls() const;
     QString pairingUrl() const { return pairingUrls().value(0); }
     QString errorString() const { return m_error; }
-    bool isListening() const { return m_server && m_server->isListening(); }
-    quint16 port() const { return m_server ? m_server->serverPort() : 0; }
+    bool isListening() const { return m_server->isListening(); }
+    quint16 port() const { return m_server->serverPort(); }
 
     void setToken(const QString &token) { m_token = token; }
     // Reads the pairing key, making a new one the first time or on reset, so
@@ -54,6 +63,10 @@ public:
     // This machine's IPv4 addresses, home and office networks first.
     static QStringList addresses();
     static QString url(const QString &address, quint16 port, const QString &token, bool secure = true);
+    // An iOS configuration profile that installs the certificate authority.
+    static QByteArray trustProfile(const QByteArray &authority, const QString &name);
+    // SHA-256, as iOS shows it under a profile's details.
+    static QString fingerprint(const QByteArray &der);
     // The home or office network this machine is on, like 192.168.1.0/24.
     static QString localSubnet();
     // When ufw is on and nothing lets the port in, the command that does,
@@ -82,11 +95,13 @@ private:
         quint8 messageOpcode = 0;
     };
 
-    bool start(std::unique_ptr<QTcpServer> server, quint16 port);
+    void dropClients();
     void onConnection();
     void onReadyRead(QTcpSocket *socket);
     void onDisconnected(QTcpSocket *socket);
     void handleRequest(Client &client, const QByteArray &head);
+    bool handlePlainOnSecure(Client &client, const QString &path, const QUrl &target,
+                             const QHash<QByteArray, QByteArray> &headers);
     void handleFrames(Client &client);
     void handleMessage(Client &client, const QByteArray &text);
     void respond(QTcpSocket *socket, int status, const QByteArray &type, const QByteArray &body,
@@ -102,11 +117,11 @@ private:
     bool anyMirror() const;
 
     InkModel *m_model;
-    std::unique_ptr<QTcpServer> m_server;
-    bool m_secure = false;
+    QTcpServer *m_server;
     QHash<QTcpSocket *, Client *> m_clients;
     QString m_error;
-    QString m_host;
+    Tls m_tls;
+    bool m_available = true;
     QString m_token;
     int m_nextId = 1;
 

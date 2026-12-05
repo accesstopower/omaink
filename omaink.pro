@@ -13,6 +13,7 @@ HEADERS += \
     src/inkrenderer.h \
     src/overlay.h \
     src/padserver.h \
+    src/padtls.h \
     src/theme.h \
     src/translator.h \
     src/websocket.h
@@ -24,6 +25,7 @@ SOURCES += \
     src/inkrenderer.cpp \
     src/overlay.cpp \
     src/padserver.cpp \
+    src/padtls.cpp \
     src/theme.cpp \
     src/translator.cpp \
     src/websocket.cpp

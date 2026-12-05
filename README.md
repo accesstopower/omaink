@@ -83,30 +83,76 @@ screen mirror, so on a network you don't trust, turn on HTTPS.
 
 #### Optional: HTTPS
 
-If `~/.config/omaink/pad-tls/` (under `$XDG_CONFIG_HOME` if set) exists, the
-pad uses HTTPS and secure WebSockets instead. Put these files in it:
+HTTPS keeps the key and the screen mirror private on any network. There are
+three ways to turn it on. Whichever you use, OmaInk notices within a minute,
+including renewed certificates, so there's no need to restart it.
+
+**OmaInk's own certificate (no account or domain needed).** Run:
+
+```sh
+omaink pad trust
+```
+
+OmaInk makes a certificate authority that lives only on this computer, and
+prints a QR code. Scan it on the iPad once and follow the page that opens:
+install the profile, then turn it on under **Settings → General → About →
+Certificate Trust Settings**. Before installing, check that the profile's
+SHA-256 fingerprint matches the one printed in the terminal, since the page
+itself arrives over plain HTTP. Then scan `omaink pad` as usual. When the
+computer's address changes, OmaInk issues itself a new certificate and the
+iPad keeps working.
+
+The authority can only vouch for home, office and Tailscale addresses
+(10.x, 172.16–31.x, 192.168.x and 100.64–127.x), never for a website, so
+even someone who copied it off your computer couldn't use it to impersonate
+one. `omaink pad trust off` removes it; also remove the profile on the iPad
+under **Settings → General → VPN & Device Management**.
+
+**A certificate of your own.** Put these files in `~/.config/omaink/pad-tls/`
+(under `$XDG_CONFIG_HOME` if set). They take priority over OmaInk's own.
 
 | File | Contents |
 | --- | --- |
-| `host` | A DNS name or IP address that reaches the computer from the tablet and matches a subject alternative name on the certificate. Use the name or address alone. |
+| `host` | The DNS name or IP address the tablet uses to reach the computer, matching a name on the certificate. Several may go on separate lines, best first. |
 | `cert.pem` | PEM certificate chain, with the server certificate first, followed by any intermediates. |
 | `key.pem` | Matching unencrypted RSA or EC private key in PEM format. Keep this file readable only by your account. |
 
-The tablet has to trust the certificate. Two ways to get one:
+Two common sources:
 
 - **Tailscale:** if the computer and the tablet are on the same tailnet with
   HTTPS certificates turned on, `tailscale cert <machine>.<tailnet>.ts.net`
   writes a certificate and key the iPad already trusts. Put that name in
   `host`. The certificate lasts 90 days, so run it again before then.
-- **Your own CA:** install its root certificate on the iPad and turn on full
-  trust for it under **Settings → General → About → Certificate Trust
-  Settings**.
+- **Let's Encrypt, with a domain you own:** point a name such as
+  `ink.example.com` at the computer's local address (an `A` record to
+  `192.168.1.20`, say), then get a certificate with a DNS challenge, which
+  works even though the computer isn't reachable from the internet. With
+  [lego](https://go-acme.github.io/lego/) (`sudo pacman -S lego`) and a
+  Cloudflare API token, for example:
+
+  ```sh
+  export CLOUDFLARE_DNS_API_TOKEN=...
+  lego --path ~/.local/share/lego --email you@example.com --dns cloudflare -d ink.example.com run
+  mkdir -p ~/.config/omaink/pad-tls && cd ~/.config/omaink/pad-tls
+  ln -sf ~/.local/share/lego/certificates/ink.example.com.crt cert.pem
+  ln -sf ~/.local/share/lego/certificates/ink.example.com.key key.pem
+  echo ink.example.com > host
+  ```
+
+  lego supports most DNS providers; see its list for the variable yours
+  needs. Renew with the same command, `renew` in place of `run`, from a
+  weekly systemd timer or cron job. Because of the links, OmaInk picks up each
+  renewal by itself. Some routers block DNS names that point at local
+  addresses ("DNS rebinding protection"); if the tablet can't find the name,
+  allow your domain there.
 
 If any of the three files is there but the set is incomplete or expired, the
-pad stays off instead of falling back to plain HTTP. Remove the folder to go
-back to HTTP. Restart OmaInk after changing these files. HTTPS uses its own
-pairing key, so after switching, open the new address and replace old Home
-Screen shortcuts.
+pad stays off instead of falling back to plain HTTP. If a renewal goes wrong
+while OmaInk is running, it keeps using the certificate it already has.
+Remove the folder to go back to OmaInk's own certificate or plain HTTP.
+
+HTTPS uses its own pairing key, so after switching, open the new address and
+replace old Home Screen shortcuts.
 
 On the iPad the tools are on the left. A two-finger tap undoes and a
 three-finger tap redoes. After you've used the Pencil, fingers no longer draw,
@@ -127,7 +173,8 @@ omaink undo | redo | clear
 omaink board [white|dark|off]
 omaink tool <pen|calligraphy|marker|highlighter|laser|arrow|rect|ellipse|eraser>
 omaink color <#hex>
-omaink pad [reset]     the tablet's address
+omaink pad [reset]     the tablet's address; reset makes a new key
+omaink pad trust [off] HTTPS with OmaInk's own certificate
 omaink status          what it's doing (add --json for scripts)
 omaink quit
 ```
@@ -146,7 +193,9 @@ tablet port, and `--no-pad` turns the tablet pad off.
   a tablet of any size.
 - The tablet pad is a small web page that the app serves itself over HTTP and
   a WebSocket on port 7777, or HTTPS and a secure WebSocket when a certificate
-  is set up. The screen mirror is `grim` capturing the
+  is set up. With HTTPS, the same port still answers plain HTTP, but only to
+  hand out the certificate to trust or to redirect to HTTPS. OmaInk's own
+  certificates are made with the `openssl` command. The screen mirror is `grim` capturing the
   overlay's screen about five times a second.
 - `src/inkrenderer.cpp` draws the ink on the computer and `src/web/pad.js`
   draws it on the tablet, using the same math. Change them together.

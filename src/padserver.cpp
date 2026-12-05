@@ -15,6 +15,9 @@
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSocketNotifier>
+#include <QUuid>
+#include <QCryptographicHash>
 #include <QStandardPaths>
 #include <QSvgRenderer>
 #include <QSslCertificate>
@@ -23,6 +26,9 @@
 #include <QtEndian>
 #include <QUrlQuery>
 #include <algorithm>
+#include <cerrno>
+#include <sys/socket.h>
+#include <unistd.h>
 
 namespace {
 
@@ -59,10 +65,75 @@ bool isPrivate(const QHostAddress &address) {
     return (ip >> 24) == 10 || (ip >> 20) == (172 << 4 | 1) || (ip >> 16) == (192 << 8 | 168);
 }
 
+// Accepts plain HTTP and TLS on one port. It waits for a connection's first
+// byte, without reading it: 0x16 starts a TLS handshake, anything else is a
+// plain request. So a tablet can fetch the certificate to trust over plain
+// HTTP from the same address and port it will then use with HTTPS.
+class Listener : public QTcpServer {
+public:
+    explicit Listener(const PadServer::Tls *tls, const bool *available, QObject *parent)
+        : QTcpServer(parent), m_tls(tls), m_available(available) {}
+
+protected:
+    void incomingConnection(qintptr fd) override {
+        if (!*m_available) {
+            ::close(int(fd));
+            return;
+        }
+        auto *notifier = new QSocketNotifier(fd, QSocketNotifier::Read, this);
+        auto *timeout = new QTimer(notifier);
+        timeout->setSingleShot(true);
+        // A connection that never says anything is let go.
+        connect(timeout, &QTimer::timeout, notifier, [notifier, fd] {
+            notifier->setEnabled(false);
+            ::close(int(fd));
+            notifier->deleteLater();
+        });
+        connect(notifier, &QSocketNotifier::activated, this, [this, notifier, timeout, fd] {
+            char first = 0;
+            const ssize_t got = ::recv(int(fd), &first, 1, MSG_PEEK | MSG_DONTWAIT);
+            if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
+                return;
+            timeout->stop();
+            notifier->setEnabled(false);
+            notifier->deleteLater();
+            if (got <= 0 || !*m_available) {
+                ::close(int(fd));
+                return;
+            }
+            QTcpSocket *socket;
+            if (first == 0x16 && !m_tls->hosts.isEmpty()) {
+                auto *ssl = new QSslSocket(this);
+                socket = ssl;
+                if (ssl->setSocketDescriptor(fd)) {
+                    ssl->setSslConfiguration(m_tls->configuration);
+                    ssl->startServerEncryption();
+                }
+            } else {
+                socket = new QTcpSocket(this);
+                socket->setSocketDescriptor(fd);
+            }
+            if (socket->state() != QAbstractSocket::ConnectedState) {
+                delete socket;
+                ::close(int(fd));
+                return;
+            }
+            addPendingConnection(socket);
+        });
+        timeout->start(10000);
+    }
+
+private:
+    const PadServer::Tls *m_tls;
+    const bool *m_available;
+};
+
 } // namespace
 
 PadServer::PadServer(InkModel *model, QObject *parent)
     : QObject(parent), m_model(model), m_grimPath(QStandardPaths::findExecutable("grim")) {
+    m_server = new Listener(&m_tls, &m_available, this);
+    connect(m_server, &QTcpServer::pendingConnectionAvailable, this, &PadServer::onConnection);
     connect(m_model, &InkModel::changed, this, [this] { ++m_inkVersion; });
     connect(m_model, &InkModel::committed, this, [this](const StrokePtr &stroke) {
         // Frames captured from here on show this stroke.
@@ -117,9 +188,18 @@ bool PadServer::loadTls(const QString &directory, Tls &tls, QString &error) {
         QFile file(QDir(directory).filePath(name));
         return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
     };
-    QUrl origin;
-    origin.setScheme("https");
-    origin.setHost(QString::fromUtf8(read("host")).trimmed(), QUrl::StrictMode);
+    QStringList hosts;
+    bool hostsValid = true;
+    for (const auto &line : QString::fromUtf8(read("host")).split('\n')) {
+        const QString name = line.trimmed();
+        if (name.isEmpty())
+            continue;
+        QUrl origin;
+        origin.setScheme("https");
+        origin.setHost(name, QUrl::StrictMode);
+        hostsValid = hostsValid && origin.isValid() && !origin.host().isEmpty();
+        hosts.append(origin.host());
+    }
     const auto chain = QSslCertificate::fromData(read("cert.pem"));
     const auto pem = read("key.pem");
     QSslKey key(pem, QSsl::Rsa);
@@ -131,14 +211,14 @@ bool PadServer::loadTls(const QString &directory, Tls &tls, QString &error) {
         return false;
     }
     const auto now = QDateTime::currentDateTimeUtc();
-    if (!origin.isValid() || origin.host().isEmpty() || chain.isEmpty() || key.isNull() ||
+    if (!hostsValid || hosts.isEmpty() || chain.isEmpty() || key.isNull() ||
         chain.first().effectiveDate() > now || chain.first().expiryDate() <= now) {
-        error = tr("The tablet pad is off: %1 needs a host, a current TLS certificate chain and a private key. "
+        error = tr("%1 needs a host, a current TLS certificate chain and a private key. "
                    "Fix them, or remove the folder to use plain HTTP. See README.md.")
                     .arg(directory);
         return false;
     }
-    tls.host = origin.host();
+    tls.hosts = hosts;
     tls.configuration = QSslConfiguration::defaultConfiguration();
     tls.configuration.setProtocol(QSsl::TlsV1_2OrLater);
     tls.configuration.setPeerVerifyMode(QSslSocket::VerifyNone); // The pad key authenticates tablets.
@@ -148,47 +228,61 @@ bool PadServer::loadTls(const QString &directory, Tls &tls, QString &error) {
 }
 
 bool PadServer::listen(quint16 port, const Tls &tls) {
-    if (!QSslSocket::supportsSsl() || tls.host.isEmpty() ||
+    if (!QSslSocket::supportsSsl() || tls.hosts.isEmpty() ||
         tls.configuration.localCertificate().isNull() || tls.configuration.privateKey().isNull()) {
         m_error = tr("The tablet pad needs a TLS certificate and private key.");
         return false;
     }
-    auto server = std::make_unique<QSslServer>();
-    server->setSslConfiguration(tls.configuration);
-    if (!start(std::move(server), port))
-        return false;
-    m_secure = true;
-    m_host = tls.host;
-    return true;
+    m_tls = tls;
+    return listen(port);
 }
 
 bool PadServer::listen(quint16 port) {
-    if (!start(std::make_unique<QTcpServer>(), port))
-        return false;
-    m_secure = false;
-    m_host.clear();
-    return true;
+    if (m_server->listen(QHostAddress::Any, port))
+        return true;
+    m_error = m_server->serverError() == QAbstractSocket::AddressInUseError
+                  ? tr("Port %1 is already in use. Start with --port to pick another.").arg(port)
+                  : m_server->errorString();
+    return false;
 }
 
-bool PadServer::start(std::unique_ptr<QTcpServer> server, quint16 port) {
-    if (!server->listen(QHostAddress::Any, port)) {
-        m_error = server->serverError() == QAbstractSocket::AddressInUseError
-                      ? tr("Port %1 is already in use. Start with --port to pick another.").arg(port)
-                      : server->errorString();
-        return false;
-    }
-    // A plain server announces connections right away; a TLS server once
-    // the handshake is done.
-    connect(server.get(), &QTcpServer::pendingConnectionAvailable, this, &PadServer::onConnection);
-    m_server = std::move(server);
-    return true;
+void PadServer::setPlain() {
+    if (isSecure() || !m_available)
+        dropClients();
+    m_tls = {};
+    m_available = true;
+}
+
+void PadServer::setTls(const Tls &tls) {
+    // A renewed certificate only applies to new connections; tablets that
+    // are already connected keep going.
+    if (!isSecure() || !m_available)
+        dropClients();
+    m_tls = tls;
+    m_available = true;
+}
+
+void PadServer::setUnavailable() {
+    dropClients();
+    m_tls = {};
+    m_available = false;
+}
+
+void PadServer::dropClients() {
+    const auto sockets = m_clients.keys();
+    for (auto *socket : sockets)
+        socket->abort();
 }
 
 QStringList PadServer::pairingUrls() const {
-    if (!isListening())
+    if (!isListening() || !m_available)
         return {};
-    if (m_secure)
-        return {url(m_host, port(), m_token, true)};
+    if (isSecure()) {
+        QStringList urls;
+        for (const auto &host : m_tls.hosts)
+            urls.append(url(host, port(), m_token, true));
+        return urls;
+    }
     QStringList urls;
     for (const auto &address : addresses())
         urls.append(url(address, port(), m_token, false));
@@ -291,6 +385,66 @@ QString PadServer::url(const QString &address, quint16 port, const QString &toke
     return url.toString(QUrl::FullyEncoded);
 }
 
+QByteArray PadServer::trustProfile(const QByteArray &authority, const QString &name) {
+    // The same authority always gets the same identifiers, so installing it
+    // again replaces the profile instead of adding a second one.
+    const QByteArray digest = QCryptographicHash::hash(authority, QCryptographicHash::Sha256);
+    const QString outer = QUuid::fromRfc4122(digest.left(16)).toString(QUuid::WithoutBraces).toUpper();
+    const QString inner = QUuid::fromRfc4122(digest.mid(16, 16)).toString(QUuid::WithoutBraces).toUpper();
+    const QString id = "org.omaink.trust." + QString::fromLatin1(digest.left(6).toHex());
+    const QString escaped = name.toHtmlEscaped();
+    QString data;
+    const QString base64 = QString::fromLatin1(authority.toBase64());
+    for (qsizetype i = 0; i < base64.size(); i += 64)
+        data += "\t\t\t" + base64.mid(i, 64) + "\n";
+    return QString(R"(<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>PayloadCertificateFileName</key>
+			<string>omaink-ca.cer</string>
+			<key>PayloadContent</key>
+			<data>
+%1			</data>
+			<key>PayloadDisplayName</key>
+			<string>%2</string>
+			<key>PayloadIdentifier</key>
+			<string>%3.ca</string>
+			<key>PayloadType</key>
+			<string>com.apple.security.root</string>
+			<key>PayloadUUID</key>
+			<string>%4</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+		</dict>
+	</array>
+	<key>PayloadDescription</key>
+	<string>Lets this device open the OmaInk drawing pad over HTTPS. The certificate only covers home and office network addresses.</string>
+	<key>PayloadDisplayName</key>
+	<string>%2</string>
+	<key>PayloadIdentifier</key>
+	<string>%3</string>
+	<key>PayloadRemovalDisallowed</key>
+	<false/>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadUUID</key>
+	<string>%5</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>
+)").arg(data, escaped, id, inner, outer).toUtf8();
+}
+
+QString PadServer::fingerprint(const QByteArray &der) {
+    const QByteArray hex = QCryptographicHash::hash(der, QCryptographicHash::Sha256).toHex(' ').toUpper();
+    return QString::fromLatin1(hex);
+}
+
 int PadServer::clientCount() const {
     return int(std::count_if(m_clients.begin(), m_clients.end(), [](const Client *c) { return c->upgraded; }));
 }
@@ -363,6 +517,55 @@ void PadServer::respond(QTcpSocket *socket, int status, const QByteArray &type, 
     socket->disconnectFromHost();
 }
 
+bool PadServer::handlePlainOnSecure(Client &client, const QString &path, const QUrl &target,
+                                    const QHash<QByteArray, QByteArray> &headers) {
+    // OmaInk's own authority is offered here, over plain HTTP, because the
+    // tablet can't open an HTTPS page it doesn't trust yet. The pairing key
+    // is never needed or sent here.
+    if (!m_tls.authority.isEmpty()) {
+        if (path == "/trust/omaink.mobileconfig") {
+            respond(client.socket, 200, "application/x-apple-aspen-config",
+                    trustProfile(m_tls.authority, tr("OmaInk on %1").arg(QSysInfo::machineHostName())),
+                    "Content-Disposition: attachment; filename=\"omaink.mobileconfig\"\r\n");
+            return true;
+        }
+        if (path == "/trust/omaink-ca.cer") {
+            respond(client.socket, 200, "application/x-x509-ca-cert", m_tls.authority,
+                    "Content-Disposition: attachment; filename=\"omaink-ca.cer\"\r\n");
+            return true;
+        }
+        if (path == "/trust") {
+            QFile file(":/web/trust.html");
+            if (!file.open(QIODevice::ReadOnly)) {
+                respond(client.socket, 404, "text/plain", "Not found\n");
+                return true;
+            }
+            QByteArray page = file.readAll();
+            page.replace("{{fingerprint}}", fingerprint(m_tls.authority).toUtf8());
+            page.replace("{{computer}}", QSysInfo::machineHostName().toHtmlEscaped().toUtf8());
+            respond(client.socket, 200, "text/html; charset=utf-8", page);
+            return true;
+        }
+    }
+    if (path == "/ws") {
+        respond(client.socket, 403, "text/plain", "Open the HTTPS address. Run `omaink pad` on the computer.\n");
+        return true;
+    }
+    // Everything else moves to HTTPS on the same address. The key sits after
+    // # in pad addresses, and browsers carry it across the redirect.
+    QString host = QUrl("http://" + QString::fromUtf8(headers.value("host"))).host();
+    if (host.isEmpty() || !m_tls.hosts.contains(host))
+        host = m_tls.hosts.value(0);
+    QUrl to;
+    to.setScheme("https");
+    to.setHost(host);
+    to.setPort(port());
+    to.setPath(path == "/" ? "/pad" : path);
+    to.setQuery(target.query());
+    respond(client.socket, 302, "text/plain", "", "Location: " + to.toEncoded() + "\r\n");
+    return true;
+}
+
 void PadServer::handleRequest(Client &client, const QByteArray &head) {
     const QList<QByteArray> lines = head.split('\n');
     const QList<QByteArray> request = lines.value(0).trimmed().split(' ');
@@ -379,6 +582,16 @@ void PadServer::handleRequest(Client &client, const QByteArray &head) {
     const QUrl target(QString::fromUtf8("https://pad" + request[1]));
     const QString path = target.path();
     const QString key = QUrlQuery(target).queryItemValue("k");
+
+    auto *ssl = qobject_cast<QSslSocket *>(client.socket);
+    if (isSecure() && !(ssl && ssl->isEncrypted())) {
+        handlePlainOnSecure(client, path, target, headers);
+        return;
+    }
+    if (path.startsWith("/trust") && !m_tls.authority.isEmpty()) {
+        handlePlainOnSecure(client, path, target, headers);
+        return;
+    }
 
     if (path == "/ws") {
         if (!sameKey(key, m_token) || headers.value("upgrade").toLower() != "websocket" ||

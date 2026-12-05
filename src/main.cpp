@@ -26,6 +26,7 @@
 #include "inkcanvas.h"
 #include "overlay.h"
 #include "padserver.h"
+#include "padtls.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -51,6 +52,8 @@ Commands:
                   arrow, rect, ellipse or eraser
   color <#hex>    Ink color, like #ff3b30
   pad [reset]     Show the tablet's address; reset makes a new key
+  pad trust [off] Use HTTPS with OmaInk's own certificate, which the
+                  tablet trusts once; off goes back to plain HTTP
   status          Show what OmaInk is doing
   quit            Stop OmaInk
 
@@ -89,8 +92,35 @@ QString keyPath(bool secure) {
     return state + (secure ? "/omaink/pad-key-tls" : "/omaink/pad-key");
 }
 
-QString padTlsDirectory() {
-    return QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + "/omaink/pad-tls";
+// `pad trust` makes OmaInk's own certificate authority and `pad trust off`
+// removes it. Fills in what the tablet needs, or returns what went wrong.
+QString trustCommand(const QStringList &arguments, quint16 port, QJsonObject &trust) {
+    PadTls source = PadTls::standard();
+    QString error;
+    if (arguments.value(1) == "off") {
+        if (!source.removeAuthority(error))
+            return error;
+        trust = {{"removed", true}};
+        return {};
+    }
+    if (source.mode() == PadTls::Mode::Custom)
+        return QString("The certificate in %1 is in use. Remove that folder first to use OmaInk's own.")
+            .arg(source.customDirectory());
+    PadServer::Tls tls;
+    if (!source.createAuthority(error) || !source.load(tls, error))
+        return error;
+    trust = {{"url", QString("http://%1:%2/trust").arg(tls.hosts.value(0)).arg(port)},
+             {"fingerprint", PadServer::fingerprint(tls.authority)}};
+    return {};
+}
+
+QString checkPadArguments(const QStringList &arguments) {
+    const QString first = arguments.value(0), second = arguments.value(1);
+    if (arguments.size() <= 1 && (first.isEmpty() || first == "reset" || first == "trust"))
+        return {};
+    if (arguments.size() == 2 && first == "trust" && second == "off")
+        return {};
+    return "Use omaink pad, omaink pad reset, omaink pad trust or omaink pad trust off.";
 }
 
 void print(const QString &text, FILE *stream = stdout) {
@@ -112,6 +142,29 @@ int report(const Options &options, const QJsonObject &reply) {
         const auto pad = reply.value("pad").toObject();
         if (!pad.value("error").toString().isEmpty())
             print("omaink: " + pad.value("error").toString(), stderr);
+        const auto trust = pad.value("trust").toObject();
+        if (trust.value("removed").toBool()) {
+            print("OmaInk's own certificate is gone and the pad uses plain HTTP again, unless you set up\n"
+                  "your own. On the tablet, remove the OmaInk profile under Settings → General →\n"
+                  "VPN & Device Management.");
+            return 0;
+        }
+        if (!trust.isEmpty()) {
+            const QString url = trust.value("url").toString();
+            const QString qrencode = QStandardPaths::findExecutable("qrencode");
+            if (!qrencode.isEmpty() && isatty(STDOUT_FILENO)) {
+                QProcess qr;
+                qr.start(qrencode, {"-t", "ANSIUTF8", "-m", "2", url});
+                if (qr.waitForFinished(3000) && qr.exitCode() == 0)
+                    std::fputs(qr.readAllStandardOutput().constData(), stdout);
+            }
+            print(QString("Once per tablet, open this in Safari and follow the steps:\n  %1\n\n"
+                          "Before installing, check that the profile's SHA-256 fingerprint is:\n  %2\n\n"
+                          "Then run `omaink pad` and scan its code.%3")
+                      .arg(url, trust.value("fingerprint").toString(),
+                           reply.value("running").toBool(true) ? QString() : QString("\nStart OmaInk first.")));
+            return 0;
+        }
         const auto urls = pad.value("urls").toArray();
         // In a terminal, the QR code comes first, so the tablet can scan
         // it straight off the screen.
@@ -235,18 +288,29 @@ int main(int argc, char *argv[]) {
             // The address works before OmaInk starts, so it can be set up on
             // the tablet ahead of time.
             PadServer::Tls tls;
-            QString error;
+            QString error = checkPadArguments(options.arguments);
+            if (!error.isEmpty())
+                return report(options, {{"ok", false}, {"error", error}});
             if (!options.pad)
                 return report(options, {{"ok", false}, {"error", "The tablet pad is disabled."}});
-            const bool secure = PadServer::tlsConfigured(padTlsDirectory());
-            if (secure && !PadServer::loadTls(padTlsDirectory(), tls, error))
-                return report(options, {{"ok", false}, {"error", error}});
+            if (options.arguments.value(0) == "trust") {
+                QJsonObject trust;
+                error = trustCommand(options.arguments, options.port, trust);
+                if (!error.isEmpty())
+                    return report(options, {{"ok", false}, {"error", error}});
+                return report(options, {{"ok", true}, {"running", false}, {"pad", QJsonObject{{"trust", trust}}}});
+            }
+            PadTls source = PadTls::standard();
+            if (!source.load(tls, error))
+                return report(options, {{"ok", false}, {"error", "The tablet pad is off. " + error}});
+            const bool secure = source.mode() != PadTls::Mode::Plain;
             const QString key = PadServer::loadToken(keyPath(secure), options.arguments.value(0) == "reset", &error);
             if (!error.isEmpty())
                 return report(options, {{"ok", false}, {"error", error}});
             QJsonArray urls;
             if (secure)
-                urls.append(PadServer::url(tls.host, options.port, key, true));
+                for (const auto &host : tls.hosts)
+                    urls.append(PadServer::url(host, options.port, key, true));
             else
                 for (const auto &address : PadServer::addresses())
                     urls.append(PadServer::url(address, options.port, key, false));
@@ -283,24 +347,49 @@ int main(int argc, char *argv[]) {
     Overlay overlay(&model);
 
     PadServer *pad = nullptr;
-    if (options.pad) {
+    QString padSignature, padProblem;
+    // Brings the pad in line with its certificate: plain HTTP without one,
+    // HTTPS with one, and off when one is set up but broken, never falling
+    // back to plain HTTP. A renewal that fails to load keeps the certificate
+    // already in use. Cheap when nothing changed.
+    auto refreshPad = [&](bool force) {
+        if (!pad || !pad->isListening())
+            return;
+        PadTls source = PadTls::standard();
+        if (!force && source.signature() == padSignature)
+            return;
         PadServer::Tls tls;
         QString error;
-        // Without a certificate the pad uses plain HTTP; with a broken one it
-        // stays off rather than falling back.
-        const bool secure = PadServer::tlsConfigured(padTlsDirectory());
-        if (!secure || PadServer::loadTls(padTlsDirectory(), tls, error)) {
-            const QString key = PadServer::loadToken(keyPath(secure), false, &error);
-            if (error.isEmpty()) {
-                pad = new PadServer(&model, &app);
-                pad->setToken(key);
-                if (!(secure ? pad->listen(options.port, tls) : pad->listen(options.port)))
-                    error = pad->errorString();
-            }
+        if (source.load(tls, error)) {
+            const bool secure = source.mode() != PadTls::Mode::Plain;
+            pad->setToken(PadServer::loadToken(keyPath(secure), false, &error));
+            if (secure)
+                pad->setTls(tls);
+            else
+                pad->setPlain();
+        } else if (pad->isSecure() && pad->isAvailable() && source.mode() != PadTls::Mode::Plain) {
+            error = "Still using the certificate from before. " + error;
+        } else {
+            pad->setUnavailable();
+            error = "The tablet pad is off. " + error;
         }
-        if (!error.isEmpty())
+        padSignature = source.signature();
+        if (!error.isEmpty() && error != padProblem)
             print("omaink: " + error, stderr);
-        overlay.setPadServer(pad && pad->isListening() ? pad : nullptr, error);
+        padProblem = error;
+        overlay.setPadServer(pad, error);
+    };
+    QTimer padTimer;
+    if (options.pad) {
+        pad = new PadServer(&model, &app);
+        if (pad->listen(options.port)) {
+            refreshPad(true);
+            QObject::connect(&padTimer, &QTimer::timeout, &app, [&] { refreshPad(false); });
+            padTimer.start(60 * 1000);
+        } else {
+            print("omaink: " + pad->errorString(), stderr);
+            overlay.setPadServer(nullptr, pad->errorString());
+        }
     }
 
     // One copy runs at a time; later `omaink <command>` calls talk to it here.
@@ -320,13 +409,30 @@ int main(int argc, char *argv[]) {
                 for (const auto &value : request.value("arguments").toArray())
                     arguments.append(value.toString());
                 const QString command = request.value("command").toString();
-                if (command == "pad" && arguments.value(0) == "reset" && pad) {
-                    pad->setToken(PadServer::loadToken(keyPath(pad->isSecure()), true));
-                    overlay.setPadServer(pad, overlay.padError());
+                auto answer = [socket](const QJsonObject &reply) {
+                    socket->write(QJsonDocument(reply).toJson(QJsonDocument::Compact) + "\n");
+                    socket->flush();
+                };
+                QJsonObject trust;
+                if (command == "pad") {
+                    QString error = checkPadArguments(arguments);
+                    if (error.isEmpty() && (!pad || !pad->isListening()))
+                        error = overlay.padError().isEmpty() ? QString("The tablet pad is disabled.") : overlay.padError();
+                    if (error.isEmpty() && arguments.value(0) == "trust")
+                        error = trustCommand(arguments, pad->port(), trust);
+                    if (!error.isEmpty())
+                        return answer({{"ok", false}, {"error", error}});
+                    if (arguments.value(0) == "reset")
+                        PadServer::loadToken(keyPath(pad->isSecure()), true);
+                    refreshPad(true);
                 }
-                const QJsonObject reply = overlay.run(command, arguments);
-                socket->write(QJsonDocument(reply).toJson(QJsonDocument::Compact) + "\n");
-                socket->flush();
+                QJsonObject reply = overlay.run(command, arguments);
+                if (!trust.isEmpty()) {
+                    QJsonObject padReply = reply.value("pad").toObject();
+                    padReply.insert("trust", trust);
+                    reply.insert("pad", padReply);
+                }
+                answer(reply);
             });
         }
     });

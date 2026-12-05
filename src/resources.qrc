@@ -7,6 +7,7 @@
         <file alias="web/pad.css">web/pad.css</file>
         <file alias="web/pad.js">web/pad.js</file>
         <file alias="web/icon.svg">web/icon.svg</file>
+        <file alias="web/trust.html">web/trust.html</file>
         <file alias="i18n/en.json">i18n/en.json</file>
         <file alias="i18n/es.json">i18n/es.json</file>
     </qresource>

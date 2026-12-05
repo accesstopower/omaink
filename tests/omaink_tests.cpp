@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QPainter>
 #include <QSignalSpy>
+#include <QSslCertificateExtension>
 #include <QSslSocket>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -15,6 +16,7 @@
 #include "ink.h"
 #include "inkrenderer.h"
 #include "padserver.h"
+#include "padtls.h"
 #include "theme.h"
 #include "translator.h"
 #include "websocket.h"
@@ -83,11 +85,42 @@ class OmaInkTests : public QObject {
         socket.setSslConfiguration(config);
     }
 
+    static QByteArray plainRequest(quint16 port, const QByteArray &head)
+    {
+        QTcpSocket socket;
+        socket.connectToHost(QHostAddress::LocalHost, port);
+        if (!socket.waitForConnected(2000))
+            return {};
+        socket.write(head);
+        QByteArray reply;
+        QElapsedTimer clock;
+        clock.start();
+        while (clock.elapsed() < 2000 && socket.state() != QAbstractSocket::UnconnectedState &&
+               !reply.contains("\"t\":\"state\"")) {
+            QTest::qWait(10);
+            reply += socket.readAll();
+        }
+        return reply + socket.readAll();
+    }
+
+    static bool runOpenssl(const QString &directory, const QStringList &arguments, QByteArray *output = nullptr)
+    {
+        QProcess openssl;
+        openssl.setWorkingDirectory(directory);
+        openssl.setProcessChannelMode(QProcess::MergedChannels);
+        openssl.start("openssl", arguments);
+        const bool ok = openssl.waitForFinished(20000) && openssl.exitStatus() == QProcess::NormalExit &&
+                        openssl.exitCode() == 0;
+        if (output)
+            *output = openssl.readAll();
+        return ok;
+    }
+
     void connectTls(QSslSocket &socket, const PadServer &server)
     {
         trustTestCertificate(socket);
         socket.setPeerVerifyMode(QSslSocket::VerifyPeer);
-        socket.connectToHostEncrypted(m_tls.host, server.port());
+        socket.connectToHostEncrypted(m_tls.hosts.first(), server.port());
     }
 
 private slots:
@@ -386,6 +419,164 @@ private slots:
         QVERIFY(accepted.contains("\"t\":\"state\""));
     }
 
+    void hostFileListsSeveralNames()
+    {
+        QTemporaryDir dir;
+        for (const char *name : {"cert.pem", "key.pem"})
+            QVERIFY(QFile::copy(m_tlsDir.filePath(name), dir.filePath(name)));
+        write(dir.filePath("host"), "127.0.0.1\n\nlocalhost\n");
+        PadServer::Tls tls;
+        QString error;
+        QVERIFY2(PadServer::loadTls(dir.path(), tls, error), qPrintable(error));
+        QCOMPARE(tls.hosts, QStringList({"127.0.0.1", "localhost"}));
+        write(dir.filePath("host"), "127.0.0.1\nnot a host\n");
+        QVERIFY(!PadServer::loadTls(dir.path(), tls, error));
+    }
+
+    void secureServerOffersTrustOverPlainHttp()
+    {
+        InkModel model;
+        PadServer server(&model);
+        server.setToken("testkey123456789");
+        server.setCaptureCommand({});
+        PadServer::Tls tls = m_tls;
+        tls.authority = m_tls.configuration.localCertificate().toDer();
+        QVERIFY2(server.listen(0, tls), qPrintable(server.errorString()));
+        const quint16 port = server.port();
+
+        const QByteArray redirect = plainRequest(port, "GET /?x=1 HTTP/1.1\r\nHost: evil.example:9\r\n\r\n");
+        QVERIFY(redirect.startsWith("HTTP/1.1 302"));
+        // Only to a name on the certificate, never one the request made up.
+        QVERIFY(redirect.contains(QString("Location: https://127.0.0.1:%1/pad?x=1\r\n").arg(port).toUtf8()));
+        QVERIFY(plainRequest(port, "GET /ws?k=testkey123456789 HTTP/1.1\r\nUpgrade: websocket\r\n"
+                                   "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").startsWith("HTTP/1.1 403"));
+
+        const QByteArray page = plainRequest(port, "GET /trust HTTP/1.1\r\n\r\n");
+        QVERIFY(page.startsWith("HTTP/1.1 200"));
+        QVERIFY(page.contains(PadServer::fingerprint(tls.authority).toUtf8()));
+        QVERIFY(!page.contains("testkey123456789"));
+        const QByteArray profile = plainRequest(port, "GET /trust/omaink.mobileconfig HTTP/1.1\r\n\r\n");
+        QVERIFY(profile.contains("Content-Type: application/x-apple-aspen-config"));
+        QVERIFY(profile.contains("com.apple.security.root"));
+        QVERIFY(profile.contains(tls.authority.toBase64().left(64)));
+        QVERIFY(plainRequest(port, "GET /trust/omaink-ca.cer HTTP/1.1\r\n\r\n").endsWith(tls.authority));
+
+        // The same authority always makes the same profile, so reinstalling
+        // replaces it.
+        QCOMPARE(PadServer::trustProfile(tls.authority, "x"), PadServer::trustProfile(tls.authority, "x"));
+        QCOMPARE(PadServer::fingerprint("abc").left(8), QString("BA 78 16"));
+
+        // A certificate from elsewhere has nothing to trust here.
+        server.setTls(m_tls);
+        QVERIFY(plainRequest(port, "GET /trust HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 302"));
+    }
+
+    void padSwitchesModesWhileRunning()
+    {
+        InkModel model;
+        PadServer server(&model);
+        server.setToken("testkey123456789");
+        server.setCaptureCommand({});
+        QVERIFY(server.listen(0));
+        const quint16 port = server.port();
+        const QByteArray upgrade = "GET /ws?k=testkey123456789 HTTP/1.1\r\nUpgrade: websocket\r\n"
+                                   "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+
+        QTcpSocket tablet;
+        tablet.connectToHost(QHostAddress::LocalHost, port);
+        QVERIFY(tablet.waitForConnected(2000));
+        tablet.write(upgrade);
+        QTRY_COMPARE_WITH_TIMEOUT(server.clientCount(), 1, 2000);
+
+        // Turning HTTPS on drops the plain tablet, which must reconnect.
+        server.setTls(m_tls);
+        QTRY_COMPARE_WITH_TIMEOUT(server.clientCount(), 0, 2000);
+        QVERIFY(server.isSecure());
+        QVERIFY(plainRequest(port, "GET /pad HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 302"));
+
+        server.setUnavailable();
+        QVERIFY(server.pairingUrls().isEmpty());
+        QVERIFY(plainRequest(port, "GET /pad HTTP/1.1\r\n\r\n").isEmpty());
+
+        server.setPlain();
+        QVERIFY(!server.isSecure());
+        QVERIFY(plainRequest(port, "GET /pad HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 200"));
+        QVERIFY(plainRequest(port, upgrade).startsWith("HTTP/1.1 101"));
+    }
+
+    void localAuthorityIssuesForLocalAddressesOnly()
+    {
+        QTemporaryDir dir;
+        PadTls source(dir.filePath("config"), dir.filePath("state/local-ca"));
+        QStringList addresses{"10.1.2.3"};
+        source.setAddresses([&addresses] { return addresses; });
+        QCOMPARE(source.mode(), PadTls::Mode::Plain);
+        PadServer::Tls tls;
+        QString error;
+        QVERIFY(source.load(tls, error));
+        QVERIFY(tls.hosts.isEmpty());
+
+        QVERIFY2(source.createAuthority(error), qPrintable(error));
+        QCOMPARE(source.mode(), PadTls::Mode::Local);
+        QVERIFY(!(QFileInfo(dir.filePath("state/local-ca/ca-key.pem")).permissions() & QFile::ReadOther));
+        QVERIFY2(source.load(tls, error), qPrintable(error));
+        QCOMPARE(tls.hosts, addresses);
+        QVERIFY(!tls.authority.isEmpty());
+        const QSslCertificate authority(tls.authority, QSsl::Der);
+        bool constrained = false;
+        for (const auto &extension : authority.extensions())
+            constrained = constrained || extension.oid() == "2.5.29.30";
+        QVERIFY(constrained);
+
+        // The same addresses keep the same certificate; a new one reissues it.
+        const QSslCertificate first = tls.configuration.localCertificate();
+        const QString before = source.signature();
+        QVERIFY(source.load(tls, error));
+        QCOMPARE(tls.configuration.localCertificate(), first);
+        QCOMPARE(source.signature(), before);
+        addresses = {"192.168.5.6", "10.1.2.3"};
+        QVERIFY(source.signature() != before);
+        QVERIFY2(source.load(tls, error), qPrintable(error));
+        QVERIFY(tls.configuration.localCertificate() != first);
+        QCOMPARE(tls.hosts, addresses);
+        const auto names = tls.configuration.localCertificate().subjectAlternativeNames().values(QSsl::IpAddressEntry);
+        QVERIFY(names.contains("192.168.5.6") && names.contains("10.1.2.3"));
+
+        // A tablet that trusts only the authority accepts the pad.
+        InkModel model;
+        PadServer server(&model);
+        server.setToken("testkey123456789");
+        QVERIFY2(server.listen(0, tls), qPrintable(server.errorString()));
+        QSslSocket socket;
+        auto config = socket.sslConfiguration();
+        config.setCaCertificates({authority});
+        socket.setSslConfiguration(config);
+        socket.setPeerVerifyMode(QSslSocket::VerifyPeer);
+        socket.connectToHostEncrypted("127.0.0.1", server.port(), "10.1.2.3");
+        QTRY_VERIFY_WITH_TIMEOUT(socket.isEncrypted(), 3000);
+
+        // Even with its key, the authority can't vouch for a website.
+        const QString ca = dir.filePath("state/local-ca");
+        QVERIFY(runOpenssl(dir.path(), {"req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                                        "-nodes", "-keyout", "site.key", "-out", "site.csr", "-subj", "/CN=example.com"}));
+        write(dir.filePath("site.cnf"), "subjectAltName=DNS:example.com\n");
+        QVERIFY(runOpenssl(dir.path(), {"x509", "-req", "-in", "site.csr", "-CA", ca + "/ca.pem", "-CAkey",
+                                        ca + "/ca-key.pem", "-days", "1", "-extfile", "site.cnf", "-out", "site.pem"}));
+        QByteArray output;
+        QVERIFY(!runOpenssl(dir.path(), {"verify", "-CAfile", ca + "/ca.pem", "site.pem"}, &output));
+        QVERIFY2(output.contains("permitted subtree violation"), output.constData());
+        QVERIFY(runOpenssl(dir.path(), {"verify", "-CAfile", ca + "/ca.pem", ca + "/pad/cert.pem"}, &output));
+
+        // A certificate of the owner's own always wins.
+        QDir().mkpath(dir.filePath("config"));
+        write(dir.filePath("config/host"), "pad.example\n");
+        QCOMPARE(source.mode(), PadTls::Mode::Custom);
+        QDir(dir.filePath("config")).removeRecursively();
+
+        QVERIFY(source.removeAuthority(error));
+        QCOMPARE(source.mode(), PadTls::Mode::Plain);
+    }
+
     void padOverTlsRequiresTrustedIdentity()
     {
         InkModel model;
@@ -405,18 +596,15 @@ private slots:
         QCOMPARE(server.pairingUrls().size(), 1);
         const QUrl url(server.pairingUrl());
         QCOMPARE(url.scheme(), QString("https"));
-        QCOMPARE(url.host(), m_tls.host);
+        QCOMPARE(url.host(), m_tls.hosts.first());
         QCOMPARE(url.port(), int(server.port()));
         QVERIFY(!url.hasQuery());
         QCOMPARE(url.fragment(), QString("k=testkey123456789"));
 
-        QTcpSocket plain;
-        plain.connectToHost(QHostAddress::LocalHost, server.port());
-        QVERIFY(plain.waitForConnected(2000));
-        QSignalSpy read(&plain, &QTcpSocket::readyRead);
-        plain.write("GET /pad HTTP/1.1\r\nHost: pad\r\n\r\n");
-        QTRY_COMPARE_WITH_TIMEOUT(plain.state(), QAbstractSocket::UnconnectedState, 2000);
-        QVERIFY(read.isEmpty());
+        // Plain HTTP never gets the pad, only a way to HTTPS.
+        const QByteArray page = plainRequest(server.port(), "GET /pad HTTP/1.1\r\nHost: 127.0.0.1:1\r\n\r\n");
+        QVERIFY(page.startsWith("HTTP/1.1 302"));
+        QVERIFY(!page.contains("pad.js"));
 
         for (bool trustCertificate : {false, true}) {
             QSslSocket socket;
@@ -426,8 +614,8 @@ private slots:
             QSignalSpy encrypted(&socket, &QSslSocket::encrypted);
             QSignalSpy errors(&socket, &QSslSocket::peerVerifyError);
             // The trusted certificate covers 127.0.0.1 only.
-            socket.connectToHostEncrypted(m_tls.host, server.port(),
-                                          trustCertificate ? QString("other.invalid") : m_tls.host);
+            socket.connectToHostEncrypted(m_tls.hosts.first(), server.port(),
+                                          trustCertificate ? QString("other.invalid") : m_tls.hosts.first());
             QTRY_VERIFY_WITH_TIMEOUT(!errors.isEmpty() &&
                                      socket.state() == QAbstractSocket::UnconnectedState, 2000);
             QVERIFY(encrypted.isEmpty());
