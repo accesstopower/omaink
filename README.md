@@ -27,8 +27,13 @@ bin/install
 ```
 
 This builds the package and installs it with `makepkg`. OmaInk then shows up in
-the app launcher (`Super + Space`). It needs `layer-shell-qt` and `grim`, which
-the package pulls in, plus `qrencode` if you want the pairing QR code.
+the app launcher (`Super + Space`). It needs `layer-shell-qt`, `grim` and
+`openssl`, which the package pulls in, plus `qrencode` if you want the pairing
+QR code.
+
+After installing a new version, quit the one that's running (`omaink quit`)
+and start OmaInk again. Commands talk to the running copy, so an older one
+left running answers them the old way.
 
 To toggle drawing with a key, add a line to `~/.config/hypr/bindings.lua`:
 
@@ -126,6 +131,12 @@ Two common sources:
   HTTPS certificates turned on, `tailscale cert <machine>.<tailnet>.ts.net`
   writes a certificate and key the iPad already trusts. Put that name in
   `host`. The certificate lasts 90 days, so run it again before then.
+  Tablets then connect through Tailscale, which a firewall rule for your
+  home network doesn't cover. With ufw, let them in with:
+
+  ```sh
+  sudo ufw allow in on tailscale0 to any port 7777 proto tcp comment omaink
+  ```
 - **Let's Encrypt, with a domain you own:** point a name such as
   `ink.example.com` at the computer's local address (an `A` record to
   `192.168.1.20`, say), then get a certificate with a DNS challenge, which
