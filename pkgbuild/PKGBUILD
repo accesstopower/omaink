@@ -1,5 +1,5 @@
 pkgname=omaink
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='Draw over your screen from a mouse, pen tablet or iPad'
 url='https://github.com/accesstopower/omaink'

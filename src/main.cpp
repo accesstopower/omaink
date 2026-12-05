@@ -32,7 +32,7 @@
 
 namespace {
 
-const char *version = "0.1.0";
+const char *version = "0.2.0";
 constexpr quint16 defaultPort = 7777;
 
 const char *usage = R"(Usage: omaink [command] [options]
